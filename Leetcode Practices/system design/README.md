@@ -599,7 +599,7 @@ Cache (cache eviction policy - e.g. Least Recently Used (LRU) with LinkedHashMap
 其他：  
 * Telemetry.
 * Security and Permissions (user permission).
-  * 该系统的一个安全考虑是：使用 `ID <-> 短链接` 容易被外部推测有多少记录从而可能泄露业务信息，最佳办法是使用[高性能大规模唯一随机数生成算法](../../Common%20Algorithm%20and%20Theory/lurand.go)
+  * 该系统的一个安全考虑是：使用 `ID <-> 短链接` 容易被外部推测有多少记录从而可能泄露业务信息，最佳办法是使用单射加密思想将自增 ID 映射到另一个随机数，思路类似[高性能大规模唯一随机数生成算法](../../Common%20Algorithm%20and%20Theory/lurand.go)
 
 </details>
 
