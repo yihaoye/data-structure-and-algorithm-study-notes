@@ -253,6 +253,9 @@ Javadoc 是一款能根据源代码中的文档注释来产生 HTML 格式的 AP
 ### [Linux Code Taste](https://www.youtube.com/watch?v=78Y17hAo96I)
 好的代码品味就是能够看透问题的本质（宏观 Big Patterns），通过优雅的设计消除不必要的边缘情况（Edge Cases），让代码逻辑自然且统一。  
 
+### 工作经验
+* 依赖方向应该从业务层指向基础设施层，而不是反过来（比如代码 import 的路径）。
+
 
 ## Debugging Workflow
 ![](./debugging-workflow.jpeg)  
