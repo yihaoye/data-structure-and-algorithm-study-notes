@@ -65,6 +65,7 @@
 * 工作池（协程池）| Worker Pool - 是前面对象池模式在并发场景下的使用
   * ([Go 示例](./WorkerPool.go))
   * ([Go 示例 2](./WorkerPool2.go))
+  * ([Go 示例 3](./WorkerPool3.go))
 * 定时器与超时 | Tick Timeout
   * ([Go 示例](./TickTimeout.go))
   * ([Go 示例 2](./TickTimeout2.go))
