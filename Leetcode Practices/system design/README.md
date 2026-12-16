@@ -86,8 +86,8 @@
 * [异步 Request-Reply 模式](https://docs.microsoft.com/zh-cn/azure/architecture/patterns/async-request-reply) - 在后端处理需要是异步处理但前端仍需要明确响应的情况下，将后端处理与前端主机分离。
   * 解决方法类似使用 HTTP 轮询。
 * [用于前端的后端模式](https://docs.microsoft.com/zh-cn/azure/architecture/patterns/backends-for-frontends) - 创建单独的后端服务，供特定的前端应用程序或接口使用。
-* [隔层模式](https://docs.microsoft.com/zh-cn/azure/architecture/patterns/bulkhead) - 将应用程序的元素隔离到池中，这样，如果一个元素发生故障，其他元素可继续工作。
-  * 一个使用者可以使用每个请求的资源同时向多个服务发送请求。当使用者向配置不当或无响应的服务发送请求时，可能无法及时释放客户端请求所用的资源。随着不断地向服务发送请求，这些资源可能会耗尽。例如，客户端的连接池可能会耗尽。此时，使用者向其他服务发出的请求会受到影响。最终，使用者不再能够向其他服务（而不仅仅是原始的无响应服务）发送请求。
+* [隔层模式](https://docs.microsoft.com/zh-cn/azure/architecture/patterns/bulkhead) - Bulkhead Pattern（舱壁隔离模式）是一种分布式系统的弹性设计模式，核心思想是将系统资源划分为相互隔离的区域，避免某个组件或任务发生故障时，耗尽共享资源，进而影响其他组件。具体比如将应用程序的元素隔离到池中，这样，如果一个元素发生故障，其他元素可继续工作。
+  * 假设一个服务需要调用多个下游服务：用户服务、订单服务、支付服务等等，如果三个服务共用同一个线程池/协程池，就可能出现其中一个服务占用了绝大多数池资源（线程/协程、Worker），而其他服务很少或没有资源可用。使用 Bulkhead 隔离模式来指定每个服务独立的线程池/协程池并设置适合的大小，就可以避免这种情况发生。Bulkhead 并不局限于线程池/协程池，常见适用还包括信号量、数据库连接池、消息消费者池、限流配额、应用进程容器节点等。
 * [缓存端模式](https://docs.microsoft.com/zh-cn/azure/architecture/patterns/cache-aside) - 将数据按需从数据存储加载到缓存（如 Redis）中。
   * [Fan-out 模式](https://en.wikipedia.org/wiki/Fan-out_(software)) - 是其衍生模式，具体可看下面的设计 Twitter。
 * [协调/编舞模式](./编排与协同.md) - 让每项服务都参与决定业务运营的处理时间和处理方式，而不是依赖于一个中心型业务流程协调程序。[Ref](https://docs.microsoft.com/zh-cn/azure/architecture/patterns/choreography) ![](./Orchestration-vs-Choreography.png)
