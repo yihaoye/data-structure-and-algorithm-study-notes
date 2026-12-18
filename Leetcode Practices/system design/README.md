@@ -3649,6 +3649,8 @@ http1.1 允许客户端不用等待上一次请求结果返回，就可以发出
 <details>
 <summary>details</summary>
 
+* [系统设计 Payment 完整版（Staff 样板）](./example%20questions/Design%20a%20Payment%20System.md)  
+
 Ref：  
 * https://www.youtube.com/watch?v=9bjwfntoRGU&list=PLdQDWw95rTMduhc9_KvM6nsm2x-7zsYvK&index=1
 * https://www.youtube.com/watch?v=olfaBgJrUBI
@@ -3680,7 +3682,7 @@ Ref：
   * Reconciliation（和解）- 当系统组件异步通信时，无法保证将传递消息或返回响应。这在支付业务中很常见，支付业务经常使用异步通信来提高系统性能。外部系统（例如 PSP 或银行）也更喜欢异步通信。那么在这种情况下如何保证正确性呢？答案是和解。这是一种定期比较相关服务之间的状态以验证它们是否一致的做法。它通常是支付系统的最后一道防线。每天晚上，PSP 或银行都会向其客户发送结算文件。结算文件包含银行账户的余额，以及当天该银行账户上发生的所有交易。对账系统解析结算文件并将详细信息与分类帐系统进行比较。对账还用于验证支付系统内部一致。例如，账本和钱包中的状态可能会有所不同，可以使用对账系统来检测任何差异。为了修复对账过程中发现的不匹配问题，通常依靠财务团队进行手动调整。
   * Handling processing delays
   * Handling failed payments - 重试队列和死信队列
-  * Exactly-once delivery - 幂等性是确保最多一次保证的关键。对于客户端（Web 和移动应用程序）和服务器之间的通信，幂等密钥通常是由客户端生成并在一段时间后过期的唯一值。UUID 通常用作幂等密钥，并且受到许多公司（例如 Stripe 和 PayPal）的推荐。要执行幂等支付请求，需要将幂等密钥添加到 HTTP 标头。
+  * Exactly-once delivery - 至少一次投递（重试）+ 幂等处理 = 效果上的恰好一次，幂等性是其关键。对于客户端（Web 和移动应用程序）和服务器之间的通信，幂等密钥通常是由客户端生成并在一段时间后过期的唯一值。UUID 通常用作幂等密钥，并且受到许多公司（例如 Stripe 和 PayPal）的推荐。要执行幂等支付请求，需要将幂等密钥添加到 HTTP 标头。
   * Consistency - 依赖幂等性和协调性。
     * 数据同步方法一：仅从主数据库提供读取和写入服务。这种方法很容易设置，但明显的缺点是可扩展性。副本用于保证数据可靠性，但不服务任何流量，浪费资源。
     * 数据同步方法二：确保所有副本始终同步。可以使用 Paxos 和 Raft 等共识算法，或者使用 YugabyteDB 或 CockroachDB 等基于共识的分布式数据库。
