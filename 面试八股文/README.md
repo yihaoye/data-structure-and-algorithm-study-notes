@@ -905,6 +905,7 @@
 
 
 ## [安全高频](https://tldrsec.com/)
+* [柯克霍夫原则](https://en.wikipedia.org/wiki/Kerckhoffs%27s_principle) - 该原理认为，即使密码系统的所有信息（密钥除外）都是公开的，该系统也应该是安全的。这一概念被密码学家广泛接受，与`隐蔽式安全`截然不同，后者并不被接受。克劳德·香农将柯克霍夫原理表述为`敌人了解系统`即设计系统时应当假定敌人会立即完全熟悉它们，这种形式被称为香农格言。
 * [安全模型](https://en.wikipedia.org/wiki/Security_modes)
   * [零信任网络](https://www.cloudflare.com/zh-cn/learning/security/glossary/what-is-zero-trust/)
 * [CORS（跨域访问）及其工作流程](./CORS.PNG)
