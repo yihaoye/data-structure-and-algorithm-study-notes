@@ -121,6 +121,17 @@ flowchart LR
 **选择**：**Redis Cluster 原生 + 平台维护的标准客户端**（覆盖 Java / Go / Python 等主力语言）。少数语言没有成熟的 Cluster 客户端，就给它们接 Envoy Redis 代理。
 **何时改选**：语言很杂、客户端版本难以统一，或者需要大量流量镜像和灰度能力时，全量走代理（Meta 的 mcrouter 就是这个思路）。
 
+**部署模式**（缓存进程放在哪里）：
+| 模式 | 优点 | 缺点 |
+|---|---|---|
+| **独立集群（Dedicated Cache Cluster）** | 与业务服务资源隔离；内存和分片数可以独立扩容、独立选机型；多个服务可以共用 | 多一次网络往返；需要额外的机器和运维 |
+| **同机部署（Co-located Cache）**，如 Sidecar 或同一台主机 | 没有额外硬件支出；走本机通信，延迟更低；随业务实例一起扩缩容 | 与业务争抢 CPU 和内存；缓存容量被实例规格限制；业务发布或缩容时缓存一起丢失；每台各存一份时，数据重复且彼此不一致 |
+
+**选择**：**独立集群**。热数据集有 2 TB，而且约 50 个服务共用，单机内存放不下，也需要隔离故障。
+**何时改选**：数据量小（单机放得下）、只有一个服务使用、可以接受实例之间短暂不一致，就用同机部署，或者直接用进程内缓存。本文的 L1 缓存就是同机思路的极简版，两种模式可以叠加：L1 挡热点，独立集群存全量热数据。
+
+**淘汰策略（Eviction Policy）**：默认用 `allkeys-lfu`，按访问频率淘汰，不容易被一次性的批量扫描冲掉热数据，也满足 6.1 节 `--hotkeys` 的前提。访问热点随时间快速变化（如新闻）时，改用 `allkeys-lru`。Redis 的 LRU 和 LFU 都是**采样近似**实现，不是严格排序。
+
 **Redis Cluster 要点**：
 - `slot = CRC16(key) mod 16384`。每个主节点负责一段 slot，节点之间通过 Gossip（Cluster Bus）交换状态。
 - 客户端缓存 slot 映射表。遇到 `MOVED` 就更新映射表；遇到 `ASK`（slot 迁移中）只临时重定向一次。
@@ -260,5 +271,6 @@ return 1
 - [Redis Cluster Specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/)
 - [Optimal Probabilistic Cache Stampede Prevention（XFetch，VLDB 2015）](https://cseweb.ucsd.edu/~avattani/papers/cache_stampede.pdf)
 - [How to do distributed locking — Martin Kleppmann](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html)
+- [Redis Key Eviction](https://redis.io/docs/latest/develop/reference/eviction/)
 - [System Design Interview - Distributed Cache](https://www.youtube.com/watch?v=iuqZvajTOyA)
-- 本仓库：[Caching](../Caching.md)、[一致性哈希](../一致性哈希.md)、[分布式锁](../分布式锁.md)、[Redis 笔记](../../../Computer%20System%20Layer/数据库/Redis/README.md)
+- 本仓库：[设计分布式 KV 数据库](../README.md#设计分布式-kv-数据库dynamo)、[Caching](../Caching.md)、[一致性哈希](../一致性哈希.md)、[分布式锁](../分布式锁.md)、[Redis 笔记](../../../Computer%20System%20Layer/数据库/Redis/README.md)

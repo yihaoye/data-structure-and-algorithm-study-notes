@@ -555,7 +555,7 @@ Stateful 避免了向不相关实例广播事件（或减少了实例需要过�
 <details>
 <summary>details</summary>
 
-* [系统设计 TinyURL 完整版](./example%20questions/Design%20a%20URL%20Shortener%20(TinyURL)%20System.md)  
+* [系统设计 TinyURL 完整版](./example%20questions/Design%20a%20TinyURL%20System.md)  
 
 Why do we need URL shortening? - save a lot of space when displayed, printed, messaged, or tweeted, and hiding affiliated original URLs.
 
@@ -2837,24 +2837,7 @@ KV 数据库主要的考点是高可用性、扩展性及高性能：
 
 
 ## 设计分布式缓存（Redis）
-<details>
-<summary>details</summary>
-
-* [系统设计分布式缓存完整版（Staff 版）](./example%20questions/Design%20a%20Distributed%20Cache%20(Redis).md)  
-
-参考：[System Design Interview - Distributed Cache](https://www.youtube.com/watch?v=iuqZvajTOyA)  
-
-基本与设计 KV 数据库一致。除此之外要实现一些基本的缓存策略、算法如 LRU，以及缓存注意事项：[缓存雪崩、缓存击穿、缓存穿透](../../Computer%20System%20Layer/数据库/Redis/README.md#缓存三大故障)。  
-
-另外对比两种模式：
-* Dedicated Cache Cluster
-  * 隔离资源（不与服务应用共用硬件）
-  * 灵活应用与配置
-* Co-located Cache
-  * 无额外硬件支出
-  * 与服务应用一起扩展
-
-</details>
+🔗 [完整题解（Staff 版）](./example%20questions/Design%20a%20Redis%20Distributed%20Cache.md) ✅ 难点是热点 key、缓存与数据库的一致性，以及缓存整体失效时如何保护数据库。
 
 
 ## 设计分布式 Unique ID Generator、计数器
@@ -3648,62 +3631,7 @@ http1.1 允许客户端不用等待上一次请求结果返回，就可以发出
 
 
 ## 设计 Payment System
-<details>
-<summary>details</summary>
-
-* [系统设计 Payment 完整版（Staff 样板）](./example%20questions/Design%20a%20Payment%20System.md)  
-
-Ref：  
-* https://www.youtube.com/watch?v=9bjwfntoRGU&list=PLdQDWw95rTMduhc9_KvM6nsm2x-7zsYvK&index=1
-* https://www.youtube.com/watch?v=olfaBgJrUBI
-* https://newsletter.pragmaticengineer.com/p/designing-a-payment-system
-  
-支付系统是用于通过货币价值转移来结算金融交易的系统。这包括使其交易成为可能的机构、工具、人员、规则、程序、标准和技术。  
-该系统只是面向、支持公司主营业务的支付集成子系统，而不是设计更底层的 PSP 或支付网关，因为后者需要保证遵守许多标准（standard）、合规性（compliance）如 [PCI-DSS](https://www.youtube.com/watch?v=dlK7jec2rXo) 等。  
-
-**需求分析**  
-* Functional requirements
-  * Pay-in flow: payment system receives money from customers on behalf of sellers.
-  * Pay-out flow: payment system sends money to sellers around the world.
-* Non-functional requirements
-  * Transactional integrity. Payments are financial transactions, so it is critical to ensure ACID (因此重点关注数据库事务以及分布式事务，核心支付数据库只能是关系型数据库如 Oracle、DB2、SQL Server、PostgreSQL 以及推荐 Google Cloud Spanner - 银行也在上云，Spanner 可以最小成本最大程度支持 CAP).
-  * Reliability and fault tolerance. Failed payments need to be carefully handled.
-  * A reconciliation process between internal services (payment systems, accounting systems) and external services (payment service providers) is required. The process asynchronously verifies that the payment information across these systems is consistent.
-
-**总体设计**  
-* high-level design
-  * Payment service - 接受来自用户的支付事件并协调支付流程。它通常做的第一件事是风险检查，评估是否符合 AML/CFT 等法规，以及洗钱或资助恐怖主义等犯罪活动的证据。支付服务仅处理通过此风险检查的付款。通常，风险检查服务会使用第三方提供商，因为它非常复杂且高度专业化。
-  * Payment executor - 通过支付服务提供商（PSP）执行单个支付订单。一个支付事件可能包含多个支付订单。
-  * Payment service provider（第三方平台如 Stripe）
-  * Card schemes（卡计划如 Visa 等信用卡及其复杂的 plan）
-  * Ledger（记账、交易记录）
-  * Wallet（钱包余额）
-  * Double-entry ledger system - 账本系统中有一个非常重要的设计原则：复式记账原则。复式记账系统是任何支付系统的基础，也是准确记账的关键。它将每笔支付交易记录到两个金额相同的独立账本中。一个账户记入借方，另一个账户记入相同金额的贷方。
-* design deep dive
-  * PSP integration
-  * Reconciliation（和解）- 当系统组件异步通信时，无法保证将传递消息或返回响应。这在支付业务中很常见，支付业务经常使用异步通信来提高系统性能。外部系统（例如 PSP 或银行）也更喜欢异步通信。那么在这种情况下如何保证正确性呢？答案是和解。这是一种定期比较相关服务之间的状态以验证它们是否一致的做法。它通常是支付系统的最后一道防线。每天晚上，PSP 或银行都会向其客户发送结算文件。结算文件包含银行账户的余额，以及当天该银行账户上发生的所有交易。对账系统解析结算文件并将详细信息与分类帐系统进行比较。对账还用于验证支付系统内部一致。例如，账本和钱包中的状态可能会有所不同，可以使用对账系统来检测任何差异。为了修复对账过程中发现的不匹配问题，通常依靠财务团队进行手动调整。
-  * Handling processing delays
-  * Handling failed payments - 重试队列和死信队列
-  * Exactly-once delivery - 至少一次投递（重试）+ 幂等处理 = 效果上的恰好一次，幂等性是其关键。对于客户端（Web 和移动应用程序）和服务器之间的通信，幂等密钥通常是由客户端生成并在一段时间后过期的唯一值。UUID 通常用作幂等密钥，并且受到许多公司（例如 Stripe 和 PayPal）的推荐。要执行幂等支付请求，需要将幂等密钥添加到 HTTP 标头。
-  * Consistency - 依赖幂等性和协调性。
-    * 数据同步方法一：仅从主数据库提供读取和写入服务。这种方法很容易设置，但明显的缺点是可扩展性。副本用于保证数据可靠性，但不服务任何流量，浪费资源。
-    * 数据同步方法二：确保所有副本始终同步。可以使用 Paxos 和 Raft 等共识算法，或者使用 YugabyteDB 或 CockroachDB 等基于共识的分布式数据库。
-  * Payment security
-
-**API 设计**  
-* 付款
-* 获取付款
-
-![](./payment-system-0.webp)  
-![](./payment-system-1.webp)  
-![](./payment-system-2.webp)  
-![](./payment-system-3.webp)  
-![](./payment-system-4.webp)  
-
-**其他**  
-![](./swift.png)  
-
-</details>
+🔗 [完整题解（Staff 版）](./example%20questions/Design%20a%20Payment%20System.md) ✅ 难点是正确性而不是规模：PSP 超时的未知状态、幂等、对账。
 
 
 ## 设计规则引擎
