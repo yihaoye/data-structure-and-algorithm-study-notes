@@ -6,6 +6,8 @@
 ---
 
 ## 0. 一句话问题定义
+> **支付系统（Payment System）**：通过转移货币价值来结算金融交易的系统，广义上包括让交易成为可能的机构、工具、人员、规则、程序、标准和技术。本文只设计其中支持公司主营业务的一小块。
+
 为一个电商 / 市场（Marketplace）平台设计**支付集成子系统**：代买家收款（Pay-in），记账，再向卖家付款（Pay-out）。
 
 **Non-goals（主动收敛）**：
@@ -26,7 +28,7 @@
 | Ledger / Wallet | 账本记录每一笔资金变动；钱包是账户余额，由账本推导得出 | ✅ |
 | PSP（Payment Service Provider） | 第三方支付平台，如 Stripe、Adyen、PayPal，负责对接卡组织和银行 | ❌ 外部 |
 | 卡组织（Card Schemes） | Visa、Mastercard 等，制定规则（费率、拒付、3DS）并在发卡行和收单行之间转发授权与清算 | ❌ 外部，经由 PSP 间接对接 |
-| AML / CFT | 反洗钱（Anti-Money Laundering）/ 反恐怖融资（Combating the Financing of Terrorism）法规要求的检查，通常由第三方服务提供 | ❌ 外部，由 Risk Service 封装 |
+| AML / CFT | 反洗钱（Anti-Money Laundering）/ 反恐怖融资（Combating the Financing of Terrorism）法规要求的检查，识别洗钱、资助恐怖主义等犯罪活动。**只有通过检查的支付才会继续处理**。这类检查复杂且高度专业化，所以通常由第三方服务提供 | ❌ 外部，由 Risk Service 封装 |
 
 ---
 
@@ -53,7 +55,7 @@
 日支付笔数:        10M / day
 平均 TPS:          10M / 10^5 ≈ 100 TPS
 峰值 TPS:          × 10（大促）≈ 1,000 TPS
-每笔账本分录:       ~4 条（买家应收 / 卖家应付 / 平台佣金 / PSP 手续费）
+每笔账本分录:       ~4 条（PSP 应收 / 卖家应付 / 平台佣金 / PSP 手续费）
 日增分录:          40M 行 × ~200B ≈ 8 GB/day
 年增存储:          8 GB × 365 ≈ 3 TB，× 2（索引）× 3（副本）≈ 18 TB/year
 保留期:            7 年（冷数据归档到对象存储）
@@ -86,16 +88,22 @@ POST /v1/payments/{payment_id}/refunds       # 同样要求 Idempotency-Key
 
 **设计要点**：
 - **金额用整数最小货币单位**（`12999` 表示 129.99 USD），绝不用浮点数。注意不同币种的小数位不同，JPY 是 0 位。
-- **返回 202，不承诺同步结果**：PSP 可能超时或需要 3DS 验证，状态由状态机驱动。
-- **同一个 Idempotency-Key 配上不同的请求体，返回 422**：把请求体哈希和 key 一起存下来，防止客户端 bug 误用 key。
-- **重试时复用同一个 key**：服务端见过这个 key，就直接返回上一次的结果，不再执行扣款。
+- **返回 202，不承诺同步结果**：PSP 可能超时或需要 3DS 验证，状态由状态机驱动。有些支付还会被 PSP 转入人工审核，几小时后才有结果，这期间保持 PROCESSING，前端提示"处理中"，结果由 Webhook 或主动查询带回。
+
+**幂等键（Idempotency Key）与"恰好一次"（Exactly-once）**：
+- **为什么需要**：客户端没收到响应时，无法区分"请求没到"和"响应丢了"，只能重试；没有幂等，重试就可能重复扣款。
+- **恰好一次 = 至少一次 + 至多一次**：**重试**保证请求至少被处理一次，**幂等**保证重复的请求至多生效一次，合起来就是**效果上的恰好一次**，幂等是其中的关键。
+- **幂等键是什么**：由**客户端生成**的唯一值，通常用 UUID，通过 HTTP 标头传递，一段时间后过期（本文为 24 小时）。Stripe（`Idempotency-Key`）和 PayPal（`PayPal-Request-Id`）都采用这种做法。
+- **重试时复用同一个 key**：服务端见过这个 key，就直接返回上一次的结果，不再执行扣款。用户发起一次新的支付时才生成新 key。
+- **同一个 key 配上不同的请求体，返回 422**：把请求体哈希和 key 一起存下来，防止客户端 bug 误用 key。
+- 同样的思路也用在另外两处：调用 PSP 时用 `psp_idempotency_key`（见 6.1），消费消息和 Webhook 时按事件 ID 去重（见 6.2、6.5）。
 
 ![幂等键：首次请求与重试](../payment-system-4.webp)
 
 ---
 
 ## 4. 数据模型
-存储选型：**PostgreSQL**（或 MySQL InnoDB）。理由是需要 ACID、唯一约束、行锁，数据量在单集群能力内，而且团队熟悉。暂不选 Spanner / CockroachDB：在单 Region 阶段，它们的跨区域一致性收益抵不上成本和运维复杂度（见第 8 节的演进）。
+存储选型：**PostgreSQL**（或 MySQL InnoDB；传统金融机构也常用 Oracle、DB2、SQL Server）。核心支付数据必须放在支持 ACID 事务的关系型数据库里。理由是需要 ACID、唯一约束、行锁，数据量在单集群能力内，而且团队熟悉。暂不选 Spanner / CockroachDB：在单 Region 阶段，它们的跨区域一致性收益抵不上成本和运维复杂度（见第 8 节的演进）。
 
 **副本同步与读写路由**（账本要求强一致，不能读到旧余额或旧状态）：
 | 方案 | 优点 | 代价 |
@@ -158,6 +166,25 @@ CREATE TABLE outbox (
 );
 ```
 
+**复式记账（Double-entry Bookkeeping）**：
+- **原则**：每一笔交易都至少记两条分录，分别记入**同一账本里的不同账户**，一方记借方（Debit），另一方记贷方（Credit），并且**借方总额 = 贷方总额**。
+- **借和贷不等于加和减**：资产、费用类账户借方增加；负债、收入类账户贷方增加。
+- **例子**：买家支付 129.99 USD，平台佣金 10%，PSP 手续费 2.9% + 0.30 USD。同一个 `txn_id` 下记 4 条分录：
+
+| 账户 | 类型 | 借方 D | 贷方 C |
+|---|---|---|---|
+| PSP 应收款（PSP 之后会结算给我方的钱） | 资产 | 125.92 | |
+| PSP 手续费 | 费用 | 4.07 | |
+| 应付卖家 | 负债 | | 116.99 |
+| 平台佣金收入 | 收入 | | 13.00 |
+| **合计** | | **129.99** | **129.99** |
+
+- **为什么是准确记账的基础**：
+  - **钱不会凭空出现或消失**：每一分钱都有来源和去向，可以端到端追溯。
+  - **错误能被发现**：漏记一条或金额写错，借贷就不相等，立刻暴露；单式记账只改一个余额，错了也看不出来。
+- **它的局限**：借贷相等只说明账本**自身**没有矛盾，不能说明账本和现实一致。例如整笔交易漏记，或者两边写错了同样的金额，账仍然是平的。所以还需要和外部对账（见 6.3）。
+
+**落地要点**：
 - **账户余额（Wallet / Balance）是账本的投影（Projection）**，不是事实来源。可以由一张 `account_balances` 表在同一事务里更新，以便快速读取，但对账时以 `ledger_entries` 为准。
 - 借贷平衡校验：在应用层写入同一 `txn_id` 的分录时校验 `SUM(D) = SUM(C)`，再加一个每日离线校验作为兜底。
 
@@ -252,6 +279,8 @@ PaymentResult execute(PaymentAttempt attempt) {
 ```
 
 ### 6.2 支付、账本、订单之间的一致性
+> 总体思路：**内部服务之间**靠本地事务和"至少一次投递 + 幂等消费"达到一致；**与外部 PSP 之间**无法共享事务，靠幂等重试加对账。
+
 - **问题**：支付成功后要同时更新状态、记账、通知订单服务。跨服务没法用本地事务。
 - **方案对比**：
   - A. 2PC / XA → 无法覆盖外部 PSP；跨服务 XA 会长时间持锁，可用性差，❌
@@ -261,14 +290,18 @@ PaymentResult execute(PaymentAttempt attempt) {
 - **何时改选**：当 Ledger 需要独立成平台（服务多条业务线、由财务团队负责），就拆成独立服务。Payment 和 Ledger 之间改为 Saga（Orchestration）：Payment 发 `RecordPayment` 命令，Ledger 按 `txn_id` 幂等处理，失败时发补偿分录，不回滚。参见 [编排与协同](../编排与协同.md)、[分布式事务](../分布式事务.md)。
 
 ### 6.3 对账（Reconciliation）：最后一道防线
+- **问题**：支付链路大量使用异步通信，我方这样做是为了性能，PSP 和银行也偏好异步。异步通信**不能保证消息一定送达，也不能保证一定有响应**，那么怎么确认各方的数据是对的？
+- **答案是对账**：定期比较相关系统之间的状态，验证它们是否一致。幂等和重试负责减少出错，对账负责发现漏网的错误，所以它是最后一道防线。
+- **依据是结算文件（Settlement File）**：PSP 或银行通常每天晚上发给客户，内容包括账户余额，以及当天该账户上发生的所有交易。对账系统解析文件，再和账本逐笔比较。
 - **三层对账**：
-  1. **内部一致性**：每日校验账本借贷平衡；账户余额投影和账本重算结果一致。
+  1. **内部一致性**：每日校验账本借贷平衡；钱包余额（投影）和按账本重算的结果一致，两者可能因 bug 或漏更新而出现偏差。
   2. **内部 vs PSP**：解析 PSP 的日结算文件，按 `psp_reference` 和我方 `payment_attempts` 逐笔比对金额、状态、手续费。
   3. **PSP vs 银行**：比对资金实际到账（通常由财务系统负责）。
 - **差异分类处理**：
   - 我方 UNKNOWN、PSP 成功 → 自动修复为 SUCCEEDED 并补记账（这一步通过状态机迁移完成，不直接改数据）
   - 我方 SUCCEEDED、PSP 无记录 → **高危**，冻结相关资金并人工处理
   - 金额或手续费不一致 → 进入财务人工队列，用反向分录调整
+- **自动修复的边界**：原因明确、处理方式固定的差异才自动修复；原因不明或涉及金额调整的，由**财务团队人工处理**，处理结果同样以反向分录入账。人工处理中反复出现的类型，再逐步做成自动规则。
 - 对账结果要**量化**：差异笔数、差异金额、自动修复率。这几项是给财务和管理层的核心指标。
 
 ### 6.4 失败支付的处理：重试队列与死信队列
@@ -385,12 +418,13 @@ PSP 手续费:    ~2.9% + $0.30/笔 ≈ $8.7M + $3M ≈ $11.7M/天
 - **日支付量在几千笔以下、没有分账需求** → 直接用 Stripe 或 Stripe Connect。自建账本加对账至少需要 2～3 名工程师长期维护，对这个阶段是净负收益。
 - **可能被挑战："为什么不用事件溯源（Event Sourcing）加 Kafka 做账本？"** → 账本写入量很小（1k TPS），关系型数据库的 ACID 和唯一约束更简单、更好审计。复式账本本身已经是 Append-only 的"事件日志"，不需要再加一层。
 - **可能被挑战："为什么不一开始就用 Spanner 或分片？"** → 估算显示单个主库足够。过早分片会让同一笔交易的分录跨分片，破坏本地事务。等 Data Residency 或 Region 级 SLO 成为硬需求时再演进（见第 8 节 v3）。
-- **可能被挑战："Exactly-once 怎么保证？"** → 分布式系统里没有真正的恰好一次投递。我们的做法是**至少一次投递 + 幂等处理 = 效果上的恰好一次**，在 PSP、消息、Webhook 三层都这样做。
+- **可能被挑战："Exactly-once 怎么保证？"** → 分布式系统里没有真正的恰好一次投递。我们的做法是**至少一次投递 + 幂等处理 = 效果上的恰好一次**，在 PSP、消息、Webhook 三层都这样做（原理见第 3 节）。
 
 ---
 
 ## 13. 参考
 - [Designing a Payment System — The Pragmatic Engineer](https://newsletter.pragmaticengineer.com/p/designing-a-payment-system)
+- 幂等键文档：[Stripe Idempotent requests](https://docs.stripe.com/api/idempotent_requests)、[PayPal Idempotency](https://developer.paypal.com/api/rest/reference/idempotency/)
 - [Stripe: Designing robust and predictable APIs with idempotency](https://stripe.com/blog/idempotency)
 - [PCI SSC FAQ：为什么 Direct Post 用 SAQ A-EP，而 iframe 或跳转用 SAQ A](https://pcisecuritystandards.org/faq/articles/Frequently_Asked_Question/Why-is-SAQ-A-EP-used-for-Direct-Post-while-SAQ-A-is-used-for-iFrame-or-URL-redirect)
 - [OWASP Webhook Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Webhook_Security_Cheat_Sheet.html)
