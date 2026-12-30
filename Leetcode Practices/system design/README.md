@@ -552,62 +552,7 @@ Stateful 避免了向不相关实例广播事件（或减少了实例需要过�
   
 # Practice Examples
 ## 设计 TinyURL
-<details>
-<summary>details</summary>
-
-* [系统设计 TinyURL 完整版](./example%20questions/Design%20a%20TinyURL%20System.md)  
-
-Why do we need URL shortening? - save a lot of space when displayed, printed, messaged, or tweeted, and hiding affiliated original URLs.
-
-Functional Requirements:
-* 把长链接转换成短链接（唯一）且短链接不可猜测
-* 访问短链接时可以重定向到对应的长链接
-* （进阶）自定义短链接
-* （进阶）设置短链接过期时间（Purging or DB cleanup）
-* （进阶）长链接也保证唯一（即如果之前为其创建了短链接，就复用返回）
-
-Non-Functional Requirements:
-* Scalability（分库分表）
-* Availability（备份、fail-over）
-* Performance（缓存）
-
-Capacity Estimation and Constraints (Traffic estimates -> Bandwidth estimates -> Storage estimates, Memory/Cache estimates -> Summary/High Level estimates).  
-
-基本思路：  
-为每个添加的长链接返回一个数据库表新主键 ID，然后通过模运算得到 `ID <-> 短链接` 唯一对唯一映射，访问短链接时可以快速计算出主键 ID 然后找到长链接（不需要通过长链接找短链接，因为实际场景没有这个需求）。  
-
-API Design:
-```java
-String createShortUrl(String longUrl) {
-  int id = getNewIdFromDB();
-  return idToShortUrl(id);
-}
-
-String getLongUrl(String shortUrl) {
-  int id = shortUrlToId(shortUrl);
-  return getLongUrlById(id);
-}
-```
-
-Database Design - Choose NoSQL since no relationships between objects within requirement and easier to scale.  
-`mapping_table: {id, longUrl, shortUrl}`  
-
-Basic System Design and Algorithm - Encoding algorithm (e.g. MD5, SHA256, KGS etc) (concurrency problems?).  
-
-Data Partitioning and Replication - come up with a partitioning scheme that would divide and store data to different DB servers (Range Based Partitioning, Hash-Based Partitioning).  
-
-Cache (cache eviction policy - e.g. Least Recently Used (LRU) with LinkedHashMap).  
-
-长链接保证唯一并复用之前为其创建的短链接：引入布隆过滤器，对长链接进行检查，若不存在则必不存在，若显示存在则可能存在可能不存在，此时需要去数据库检索求证（且如果已有则直接返回短链接），因长链接为长字符串，对数据库索引不友好不理想，因此可以每次存入时增加对长链接进行哈希计算获取定长哈希值添加进同记录的额外列中并索引，如此，检查是否有该长链接时可以用后面的 SQL 进行优化 `SELECT * FROM table WHERE hash = xxx AND long_url = xxxxxx`。采用较好、理想的哈希算法可以尽量减少重复冲突。  
-以上思想与 Java 对象的 hashCode()、equals() 思想类似。  
-自定义短链接如果需要查重，则可以先将其转换成 ID，然后再检查 ID 记录是否已存在即可。  
-
-其他：  
-* Telemetry.
-* Security and Permissions (user permission).
-  * 该系统的一个安全考虑是：使用 `ID <-> 短链接` 容易被外部推测有多少记录从而可能泄露业务信息，最佳办法是使用单射加密思想将自增 ID 映射到另一个随机数，思路类似[高性能大规模唯一随机数生成算法](../../Common%20Algorithm%20and%20Theory/lurand.go)
-
-</details>
+🔗 [完整题解（Staff 版）](./example%20questions/Design%20a%20TinyURL%20System.md) ✅ 难点是短码既唯一又不可遍历、跳转要快还要能随时封禁，以及短码发出后永远收不回来。
 
 
 ## 设计 Pastebin
