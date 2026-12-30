@@ -2816,24 +2816,7 @@ https://infohub.delltechnologies.com/en-US/p/streaming-for-edge-inferencing-empo
 
 
 ## 设计分布式 KV 数据库（Dynamo）
-<details>
-<summary>details</summary>
-
-KV 数据库主要的考点是高可用性、扩展性及高性能：  
-[Dynamo](./../../Computer%20System%20Layer/数据库/Dynamo/README.md)
-
-性能优化：
-* Data compression
-* Store only frequently used data in memory and the rest on disk
-
-并发、事务、可靠性与恢复性：
-* [预写日志 WAL (Write-Ahead Logging)](https://juejin.cn/post/7212087651809181752)
-
-数据备份：
-* [主从数据同步](./数据库数据建模分库分表.md#读写分离示意图)
-* [基于领导者的复制](./DDIA.md#基于领导者的复制leader-based-replication)
-
-</details>
+🔗 [完整题解（Staff 版）](./example%20questions/Design%20a%20Distributed%20KV%20Store.md) ✅ 难点是选无主还是有主复制、并发写冲突怎样解决，以及副本不一致时怎样修复。
 
 
 ## 设计分布式缓存（Redis）

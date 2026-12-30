@@ -12,7 +12,7 @@
 
 本文选 **B**，单机内部实现（如 Hash Table 渐进式 rehash、跳表）只在需要时点到为止，详见 [Redis 笔记](../../../Computer%20System%20Layer/数据库/Redis/README.md)。
 
-**和"设计分布式 KV 数据库"的关系**：分片、复制、故障转移这些基础基本相同，可以参考 [分布式 KV 数据库](../README.md#设计分布式-kv-数据库dynamo)。区别在于缓存允许丢数据，所以重点转到淘汰策略（见第 5 节）、与数据库的一致性（6.2），以及击穿、雪崩、穿透（6.3）。
+**和"设计分布式 KV 数据库"的关系**：分片、复制、故障转移这些基础基本相同，可以参考 [分布式 KV 数据库](./Design%20a%20Distributed%20KV%20Store.md)。区别在于缓存允许丢数据，所以重点转到淘汰策略（见第 5 节）、与数据库的一致性（6.2），以及击穿、雪崩、穿透（6.3）。
 
 **Non-goals**：
 - **不做持久化存储**。核心契约是"缓存可以丢"：任何租户都必须在缓存数据全部丢失时仍然**功能正确**，只允许变慢。
@@ -275,4 +275,4 @@ return 1
 - [How to do distributed locking — Martin Kleppmann](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html)
 - [Redis Key Eviction](https://redis.io/docs/latest/develop/reference/eviction/)
 - [System Design Interview - Distributed Cache](https://www.youtube.com/watch?v=iuqZvajTOyA)
-- 本仓库：[设计分布式 KV 数据库](../README.md#设计分布式-kv-数据库dynamo)、[Caching](../Caching.md)、[一致性哈希](../一致性哈希.md)、[分布式锁](../分布式锁.md)、[Redis 笔记](../../../Computer%20System%20Layer/数据库/Redis/README.md)
+- 本仓库：[设计分布式 KV 数据库](./Design%20a%20Distributed%20KV%20Store.md)、[Caching](../Caching.md)、[一致性哈希](../一致性哈希.md)、[分布式锁](../分布式锁.md)、[Redis 笔记](../../../Computer%20System%20Layer/数据库/Redis/README.md)
