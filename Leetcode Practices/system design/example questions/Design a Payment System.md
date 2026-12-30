@@ -166,23 +166,43 @@ CREATE TABLE outbox (
 ## 5. 高层架构
 ```mermaid
 flowchart LR
-  C[Client / Checkout] -->|Idempotency-Key| GW[API Gateway]
-  GW --> PS[Payment Service]
-  PS --> RISK[Risk Service<br/>外部/第三方]
-  PS --> DB[(Payments DB<br/>intents / attempts / ledger / outbox)]
-  PS --> EX[Payment Executor]
-  EX -->|psp_idempotency_key| PSP1[PSP A]
-  EX --> PSP2[PSP B]
-  PSP1 --> CS[Card Schemes<br/>Visa / Mastercard]
+  C[Client / Checkout] -->|Idempotency-Key| GW
+  subgraph INT[内部系统 Internal：我方负责]
+    GW[API Gateway] --> PS[Payment Service]
+    PS --> RISK[Risk Service]
+    PS --> EX[Payment Executor]
+    WH[Webhook Handler] --> PS
+    subgraph DB[Payments DB：同一个库，一个本地事务]
+      PAY[(支付数据<br/>intents / attempts / outbox)]
+      LED[(账本 Ledger<br/>ledger_entries)]
+      WAL[(余额 Wallet<br/>account_balances)]
+    end
+    PS --> DB
+    DB -->|Outbox Relay / CDC| MQ[[Kafka]]
+    MQ --> ORD[Order Service]
+    MQ --> NOTI[Notification]
+    RECON[Reconciliation Job] --> DB
+  end
+  subgraph EXT[外部系统 External：第三方]
+    AML[风控 / AML 服务商]
+    PSP1[PSP A]
+    PSP2[PSP B]
+    CS[Card Schemes<br/>Visa / Mastercard]
+    PSPFILE[(PSP 结算文件)]
+  end
+  RISK --> AML
+  EX -->|psp_idempotency_key| PSP1
+  EX --> PSP2
+  PSP1 --> CS
   PSP2 --> CS
-  PSP1 -. webhook .-> WH[Webhook Handler]
-  WH --> PS
-  DB -->|Outbox Relay / CDC| MQ[[Kafka]]
-  MQ --> ORD[Order Service]
-  MQ --> NOTI[Notification]
-  RECON[Reconciliation Job] --> DB
-  PSPFILE[(PSP 结算文件)] --> RECON
+  PSP1 -. webhook .-> WH
+  PSP1 -. 每日生成 .-> PSPFILE
+  PSPFILE --> RECON
 ```
+
+**读图要点**：
+- **内外分界**：跨过边界的调用都可能超时、重复或乱序，不能和内部调用放进同一个事务，只能靠幂等键、状态机和对账来保证正确。
+- **账本和余额不是独立服务**：初期它们与支付数据在同一个库里，由一个本地事务同时更新。等 v2 把 Ledger 拆成独立服务后，才各自拥有数据库（见 6.2 和第 8 节）。
 
 **状态机**（所有状态迁移都用 `UPDATE ... WHERE status = :expected AND version = :v`，保证迁移原子且单向）：
 ```mermaid
