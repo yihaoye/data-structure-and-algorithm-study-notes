@@ -101,6 +101,10 @@ https://www.algoexpert.io/systems/fundamentals
   * [Pagination](https://www.youtube.com/watch?v=poqTHxtDXwU&list=PLl-K7zZEsYLluG5MCVEzXAQ7ACZBCuZgZ&index=8) ![](./api-pagination.jpeg)
   * CRUD Operations
     * Field Mask - 客户端显式列出要改或要读的字段，如 `update_mask=name,address.city`（路径相对于资源本身），常见于 gRPC / Protobuf（[`google.protobuf.FieldMask`](https://github.com/protocolbuffers/protobuf/blob/main/src/google/protobuf/field_mask.proto)）
+      * 何时引入：
+        * 需要：资源字段多，且多个客户端各改一部分或版本不一（字段还会持续增加）；gRPC / Protobuf 的更新接口需要明确清空字段；读取时部分字段很大或计算昂贵，且各调用方要的字段不同
+        * 不需要：字段少且只有一个自家客户端，PUT 或普通 PATCH 即可；JSON API 能区分“没传”和 null，且不需要把 null 当作值保存时，JSON Merge Patch 通常就够
+        * 不适用：有业务含义的状态变更（如取消订单、退款）应设计成专门的操作（如 `POST /orders/{id}:cancel`），而不是让客户端直接改状态字段
       * 更新（配合 PATCH）：解决部分更新的歧义，让服务端能区分“没传”和“要清空”（proto3 普通标量字段不加 `optional` 时，分不清“没传”和默认值）
         * 在 mask 里且有值：更新
         * 在 mask 里但没值：清空
