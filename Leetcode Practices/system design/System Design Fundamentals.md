@@ -100,6 +100,22 @@ https://www.algoexpert.io/systems/fundamentals
 * 关键知识：
   * [Pagination](https://www.youtube.com/watch?v=poqTHxtDXwU&list=PLl-K7zZEsYLluG5MCVEzXAQ7ACZBCuZgZ&index=8) ![](./api-pagination.jpeg)
   * CRUD Operations
+    * Field Mask - 客户端显式列出要改或要读的字段，如 `update_mask=name,address.city`（路径相对于资源本身），常见于 gRPC / Protobuf（[`google.protobuf.FieldMask`](https://github.com/protocolbuffers/protobuf/blob/main/src/google/protobuf/field_mask.proto)）
+      * 何时引入：
+        * 需要：资源字段多，且多个客户端各改一部分或版本不一（字段还会持续增加）；gRPC / Protobuf 的更新接口需要明确清空字段；读取时部分字段很大或计算昂贵，且各调用方要的字段不同
+        * 不需要：字段少且只有一个自家客户端，PUT 或普通 PATCH 即可；JSON API 能区分“没传”和 null，且不需要把 null 当作值保存时，JSON Merge Patch 通常就够
+        * 不适用：有业务含义的状态变更（如取消订单、退款）应设计成专门的操作（如 `POST /orders/{id}:cancel`），而不是让客户端直接改状态字段
+      * 更新（配合 PATCH）：解决部分更新的歧义，让服务端能区分“没传”和“要清空”（proto3 普通标量字段不加 `optional` 时，分不清“没传”和默认值）
+        * 在 mask 里且有值：更新
+        * 在 mask 里但没值：清空
+        * 不在 mask 里：不动
+      * 读取：只返回需要的字段，减少传输，也可跳过昂贵的查询。思路类似 GraphQL 但更轻量。如果只有少数几种固定组合，Google [AIP-157](https://google.aip.dev/157) 更推荐用 view 枚举（如 `BASIC` / `FULL`）
+      * 对比：PUT 整体替换，旧客户端可能抹掉它不认识的新字段；JSON Merge Patch（[RFC 7396](https://www.rfc-editor.org/rfc/rfc7396)）用 null 表示删除，因此无法把字段的值设为 null
+      * 注意：
+        * 校验路径，更新时遇到未知字段应报错；只读字段不可改（Google [AIP-161](https://google.aip.dev/161) 的规范是忽略而不是报错，这样读写可用同一个 mask）；按字段检查权限
+        * 不能防止并发覆盖同一字段，仍需 etag / 版本号
+        * 约定不传 mask 时的行为（Google [AIP-134](https://google.aip.dev/134) 的规范是只更新有值的字段，`*` 才是整体替换）
+        * 数组只能整体指定，不能用下标改单个元素；要写明是替换还是追加（Protobuf 的默认定义是追加，实现可以改成替换）
   * Error / Exception
     * 返回报错时，最佳实践是都包含状态码，另外如果包含错误信息的话，最好不要直接返回错误栈的原信息（因为会泄漏内部服务信息，有安全隐患），而是给定和业务逻辑相关的描述信息
   * 权限控制
