@@ -1,101 +1,560 @@
-**Problem:** Design a service like TinyURL, a URL shortening service, a web service that provides short aliases for redirection of long URLs.  
-  
-**Solution:** If you don't know about TinyURL, just check it. Basically we need a one to one mapping to get shorten URL which can retrieve original URL later. This will involve saving such data into database.  
-We should check the following things:  
-  
-What's the traffic volume / length of the shortened URL?  
-What's the mapping function?  
-Single machine or multiple machines?  
-**Traffic:** Let's assume we want to serve more than 1000 billion URLs. If we can use 62 characters [A-Z, a-z, 0-9] for the short URLs having length n, then we can have total 62^n URLs. So, we should keep our URLs as short as possible given that it should fulfill the requirement. For our requirement, we should use n=7 i.e the length of short URLs will be 7 and we can serve 62^7 ~= 3500 billion URLs.  
-  
-**Basic solution:**  
-To make things easier, we can assume the alias is something like `http://tinyurl.com/<alias_hash>` and alias_hash is a fixed length string.  
-To begin with, let’s store all the mappings in a single database. A straightforward approach is using alias_hash as the ID of each mapping, which can be generated as a random string of length 7.  
-  
-Therefore, we can first just store `<ID, URL>`. When a user inputs a long URL `“http://www.google.com”`, the system creates a random 7-character string like `“abcd123”` as ID and inserts entry `<“abcd123”, “http://www.google.com”>` into the database.  
-  
-In the run time, when someone visits http://tinyurl.com/abcd123, we look up by ID `“abcd123”` and redirect to the corresponding URL `“http://www.google.com”`.  
-  
-**Problem with this solution:**  
-We can't generate unique hash values for the given long URL. In hashing, there may be collisions (2 long urls map to same short url) and we need a unique short url for every long url so that we can access long url back but hash is one way function.  
-  
-**Better Solution:**  
-  
-One of the most simple but also effective one, is to have a database table set up this way:  
+# 设计短链系统（TinyURL / URL Shortener）
+
+**完成度**：✅ Staff 部分完成（结构见 [_TEMPLATE-Staff.md](./_TEMPLATE-Staff.md)）
+**最近复习**：2026-12-30
+
+---
+
+## 0. 一句话问题定义
+把一个长链接换成一个又短又唯一的别名，任何人访问这个别名时，都能快速、可靠地跳转到原来的长链接。
+
+**为什么需要短链接**：展示、打印、发消息、发推时节省大量字符；隐藏原始链接（例如带推广参数的 affiliate 链接）；统一统计点击，并且可以在事后停用。
+
+**面试时先确认三件事**，它们会改变设计：
+| 问题 | 本文的假设 | 影响 |
+|---|---|---|
+| 要不要统计点击？ | 要 | 决定用 302 而不是 301（6.2） |
+| 同一个长链接必须返回同一个短链接吗？ | 默认不必，可选开启，且只在同一用户内复用 | 决定要不要维护反向索引（6.3） |
+| "不可猜测"要到什么程度？ | 不能顺序遍历，不能推测业务量；**不作为访问控制** | 决定短码长度和生成方式（6.1） |
+
+**Non-goals**：
+- 不做访问控制。7 位短码的空间有限，可以被随机扫描，敏感内容要靠登录鉴权，或者用长得多的随机 token。
+- 不做完整的营销分析平台，只提供点击事件和基础聚合。
+- 不托管内容本身，那是 [Pastebin](../README.md#设计-pastebin)。
+
+> 这道题常被当成"入门题"，因为 happy path 只是一张 KV 表。Staff 的区分度在于：短码一旦印在海报上就**永远收不回来**，所以唯一性、不复用、反滥用和长期可用这几个承诺，比 QPS 更难守住。
+
+---
+
+## 1. 需求
+
+### 功能需求
+- **核心**：把长链接转换成唯一的短链接，且不能顺序猜测；访问短链接时重定向到长链接
+- **进阶**：
+  - 自定义短链接（Custom alias）
+  - 过期时间与清理（Purging / DB cleanup）
+  - 长链接也保证唯一：之前为它创建过短链接，就复用返回
+- **平台必备**：停用链接、封禁恶意链接、点击统计
+
+### 非功能需求
+| 维度 | 目标 | 理由 |
+|---|---|---|
+| 可用性 Availability | 跳转 99.99%，创建 99.9% | 跳转挂掉，所有已经发出去的链接一起失效；创建失败，用户可以重试。两条路径要**分开部署、分开定目标** |
+| 延迟 Latency | 跳转服务端 P99 < 20ms，创建 P99 < 200ms | 跳转是额外加在用户访问前面的一步，越不被察觉越好 |
+| 唯一性 Uniqueness | 一个短码**永远**只指向最初的那个链接 | 覆盖别人的链接等于把流量送给陌生人，属于安全事故 |
+| 一致性 Consistency | 创建：同一短码只能成功一次（强一致）；跳转：最终一致 | 映射几乎不变，非常适合缓存；例外是封禁，要求 1 分钟内全网生效 |
+| 持久性 Durability | 映射不能丢；点击事件可以少量丢失 | 映射是唯一的事实来源（Source of Truth），丢了无法重建 |
+| 扩展性 Scalability | 存储和读流量都能水平扩展 | 见第 2 节：映射表会到几十 TB |
+
+---
+
+## 2. 规模估算
+```text
+新建:        100M / day → 平均 ~1k QPS，峰值 ×5 ≈ 5k QPS
+读写比:      100 : 1（假设；短链接是典型的读多写少）
+跳转:        10B / day → 平均 ~100k QPS，峰值 ×3 ≈ 300k QPS
+
+单条映射:    ~500 B（长链接约 300 B + 元数据）
+映射存储:    100M × 500 B = 50 GB/day ≈ 18 TB/year，保留 5 年 ≈ 91 TB（未计副本）
+点击事件:    10B × 200 B = 2 TB/day ≈ 730 TB/year（未压缩）
+
+出口带宽:    300k × 500 B（302 响应）= 150 MB/s ≈ 1.2 Gbps
+缓存:        假设每天被访问的不同链接约 100M × 500 B = 50 GB，× 1.5 元数据与碎片 ≈ 75 GB
 ```
-Table Tiny_Url(  
-  ID : int PRIMARY_KEY AUTO_INC,  
-  Original_url : varchar,  
-  Short_url : varchar  
-)
-```  
-Then the auto-incremental primary key ID is used to do the conversion: `(ID, 10)` <==> `(short_url, BASE)`. Whenever you insert a new original_url, the query can return the new inserted ID, and use it to derive the short_url, save this short_url and send it to cilent. (这里是数据库实时创建新的 ID，系统还可以提前创建一批 ID 与对应的 short_url 对来提升性能，创建好后，把这些提前准备的 `ID-short_url Pair` 放入消息队列中，可供高并发场景下安全不冲突地消费 -- 拿到 `ID-short_url Pair` 后与 `Original_url` 一起写入数据库中，数据库可采用 NoSQL，因为其缓存性能比 SQL 更好且可以保证数据可持久化以及主键 ID 索引等功能)  
-  
-**Code for methods** (that are used to convert ID to short_url and short_url to ID):  
+
+**短码长度**：用 `[a-zA-Z0-9]` 共 62 个字符。
+| 长度 | 可用数量 | 按每年 36.5B 条计算 |
+|---|---|---|
+| 6 | 62^6 ≈ 568 亿 | 约 1.5 年用完，不够 |
+| **7** | 62^7 ≈ 3.52 万亿 | 10 年用掉约 10% |
+| 8 | 62^8 ≈ 218 万亿 | 长期够用，但多一个字符 |
+
+**估算结论**：
+1. **7 位够用**。但"够用"和"猜不到"是两回事：10 年后占用率约 10%，随机猜 10 次就能撞中 1 次（见 6.1 和 6.4）。
+2. **写入量不大，数据量大**：5k 写 QPS 不难，但是 5 年 91 TB 单机放不下，所以分片的理由是**存储**，不是写吞吐。
+3. **热数据很小**：75 GB 只需要约 4 个 Redis 分片，缓存就能挡住绝大部分读。假设总命中率 95%，数据库平均只承受 5k 读 QPS，峰值 15k。
+4. **点击事件的数据量是映射的 40 倍**，所以统计必须与跳转解耦，单独存储，原始数据只短期保留。
+
+---
+
+## 3. API 设计
+```http
+POST /v1/links
+Authorization: Bearer <token>
+Idempotency-Key: <uuid>
+{ "long_url": "https://example.com/very/long/path?x=1",
+  "custom_alias": "spring-sale",          # 可选
+  "expires_at": "2027-12-31T00:00:00Z",   # 可选
+  "reuse_existing": false }               # 可选，见 6.3
+
+→ 201 Created   { "short_url": "https://sho.rt/z281UpO", "code": "z281UpO" }
+→ 409 Conflict  自定义别名已被占用
+→ 422           链接不合法、命中恶意链接名单，或同一幂等键配了不同的请求体
+```
+```http
+GET /{code}
+→ 302 Found
+  Location: https://example.com/very/long/path?x=1
+  Cache-Control: private, no-store
+→ 404 不存在 / 410 已过期或已停用 / 警告页（恶意链接）
+```
+```http
+PATCH  /v1/links/{code}        # 停用、修改过期时间
+GET    /v1/links/{code}/stats
+```
+
+**设计要点**：
+- **创建需要幂等键**：客户端超时重试时，不应该产生两个短链接。
+  - **由客户端生成**：每发起一次创建操作，就生成一个新的 UUID；重试同一次操作时复用同一个 key。服务端无法代劳，因为它分不清收到的是重试，还是用户真的想再建一个。
+  - **服务端按 `(owner_id, idempotency_key)` 查重**：范围限定在同一用户内，两个用户碰巧用了相同的 key 也互不影响。见过的 key 直接返回上一次的短码；key 相同但请求体不同，返回 422。记录保存 24 小时，表结构见第 4 节。
+  - 更多概念见 [支付系统第 3 节](./Design%20a%20Payment%20System.md#3-api-设计)。
+- **幂等键和长链接去重是两回事**：
+
+  | | 幂等键 | 长链接去重（`reuse_existing`，见 6.3） |
+  |---|---|---|
+  | 回答的问题 | 这是不是**同一次操作**的重试？ | 这个长链接**以前建过**吗？ |
+  | 查重依据 | 用户 + 幂等键 | 用户 + 长链接 |
+  | 有效期 | 24 小时 | 与短链接相同 |
+  | 性质 | 可靠性要求，始终需要 | 产品选择，默认关闭 |
+
+  所以两个不同的用户提交同一个长链接，默认各得一个短码；同一个用户用两个不同的幂等键提交同一个长链接，默认也会得到两个短码。
+- **跳转和管理使用不同的域名和服务**：`sho.rt/{code}` 只做跳转，管理 API 放在另一个域名，这样创建侧的故障和发布不会影响跳转。
+- **默认不允许修改目标地址**：允许修改，就等于允许"先通过安全检查，再换成钓鱼网站"。如果业务需要，修改后必须重新扫描。
+
+---
+
+## 4. 数据模型
+```text
+short_links                         主键 / 分区键: code
+  code         string   主键，生成的短码或自定义别名
+  long_url     string
+  owner_id     string   二级索引 (owner_id, created_at)，用于"我的链接"列表
+  status       enum     ACTIVE / DISABLED / BLOCKED
+  created_at   timestamp
+  expires_at   timestamp，可空
+  purge_at     timestamp，物理删除时间 = expires_at + 30 天（见 6.5）
+  create_op    string   哪次创建操作写入的 = SHA-256(owner_id, idempotency_key, request_hash)
+
+idempotency_records                 主键: (owner_id, idempotency_key)
+  request_hash string   请求体的哈希，用来发现同一个 key 被误用
+  code         string   为这次操作定下的短码，重试时沿用
+  expires_at   timestamp，创建后 24 小时
+
+url_dedup（只有 reuse_existing 时才写）  主键: SHA-256(owner_id + 规范化后的 long_url)
+  code         string
+  expires_at   timestamp
+
+id_allocator                        只有一行
+  next_id      bigint   号段分配器，见 6.1
+```
+- **不需要单独存 ID**：短码和 ID 可以互相换算，存一份就够。跳转时直接按 `code` 查，也不必先换算成 ID。
+- **幂等记录和短链接是两条记录，不要假设 KV 能把它们放进一个事务**。本文只依赖**单条记录的原子条件写入**，先写幂等记录定下短码，再写短链接。步骤、并发和崩溃场景见 6.6。
+- **ID 必须用 64 位**：32 位 `int` 最多约 21 亿，按每天 1 亿条计算，三周左右就会溢出。
+
+**存储选型**：
+| | 关系型数据库（PostgreSQL / MySQL） | 分布式 KV（DynamoDB / Cassandra） |
+|---|---|---|
+| 契合度 | 访问模式只有按主键读写，用不到 JOIN | 正好是 KV 的强项 |
+| 扩展 | 91 TB 需要自己分库分表 | 按分区键自动分片 |
+| 唯一性 | 唯一约束，天然支持 | 条件写入（`attribute_not_exists` / LWT），支持 |
+| 跨记录事务 | 天然支持 | **很多不支持，或有限制**（见 6.6），设计时不要依赖 |
+| 自增 ID | 自带 | **没有**，需要单独的 ID 方案（见 6.1） |
+
+- **选择**：DynamoDB 这类托管 KV。实体之间没有关系，访问模式单一，而且数据量大到必须分片。
+- **何时改选**：数据量在 1 TB 以内，单个 PostgreSQL 更简单（见第 8 节 v0）。
+
+**数据分片（Data Partitioning）**：把数据按某种规则拆开，存到不同的数据库服务器上。
+| 方案 | 做法 | 问题 |
+|---|---|---|
+| 按范围（Range Based） | 按短码首字母或 ID 区间划分 | 容易不均匀；按递增 ID 划分时，新写入全部落在最后一个分片 |
+| **按哈希（Hash Based）** | 对 `code` 做哈希，再定位到分片 | 分布均匀；代价是不支持范围扫描，但本系统也不需要 |
+
+- 直接取模的话，增减机器时几乎所有数据都要搬家，所以通常配合[一致性哈希](../一致性哈希.md)。DynamoDB 和 Cassandra 已经内置了类似机制。
+- **另一种经典做法：把分片号写进短码**。对长链接哈希得到 2 位前缀，用前缀定位机器，机器内用自己的自增 ID 生成后 6 位，拼成 8 位短码。读取时看前 2 位就知道去哪台机器，不需要全局 ID 生成器。代价是短码多一位，而且一旦发出，前缀就固定了，只能靠"前缀 → 机器"的映射来扩容。自己分库分表时可以考虑。
+
+**主键用随机值还是递增值**：
+- **B+ 树存储**（MySQL InnoDB 的主键）：递增 ID 总是追加到最后一页，写入便宜；随机主键（如 UUID v4）每次要找到对应的页再插入，页分裂和随机 IO 更多，数据量大时明显变慢。
+- **按哈希分片的 KV**：结论不同。短码越随机，分布越均匀；底层若是 LSM 树，写入先进内存再顺序落盘，随机主键的代价也小得多。
+- 所以"递增 ID 性能更好"只在特定存储引擎上成立，面试时要说清前提。
+
+---
+
+## 5. 高层架构
+```mermaid
+flowchart LR
+  U[浏览器 / App] -->|GET /code| LB[L4 负载均衡]
+  LB --> RS[Redirect Service<br/>进程内 L1 缓存]
+  RS --> RC[(Redis)]
+  RS -.->|缓存未命中| KV[(short_links<br/>分布式 KV)]
+  RS -.->|异步，可丢| MQ[[Kafka]]
+  MQ --> AGG[流式聚合] --> OLAP[(点击统计<br/>ClickHouse)]
+  MQ --> S3[(原始事件<br/>对象存储)]
+
+  C[创建者] -->|POST /v1/links| API[Link Service]
+  API --> SAFE[恶意链接检查]
+  API -->|条件写入| KV
+  API -->|领取号段| ALLOC[(id_allocator)]
+  SCAN[定期复扫 / 举报处理] -->|封禁| KV
+  SCAN -->|写入 BLOCKED| RC
+```
+
+**跳转流程**：
+1. 检查短码格式。7 位纯字母数字是生成的短码，先换算成 ID；ID 远大于当前已分配的最大值，直接返回 404，不查缓存和数据库（见 6.4）。其他格式按自定义别名处理，直接进入下一步。
+2. 依次查 L1、Redis、KV，回填缓存。不存在的短码也缓存一个短 TTL 的空值。
+3. 检查 `status` 和 `expires_at`，返回 302。
+4. 点击事件先进本地内存缓冲，再批量发往 Kafka，**不阻塞响应**。Kafka 故障时丢弃事件，不影响跳转。
+
+**创建流程**：校验链接 → 恶意链接检查 → 从本地号段取 ID → 换算成短码 → 条件写入幂等记录（定下短码）→ 条件写入短链接 → 返回。重试的请求会读到已定下的短码，把没做完的步骤补完（见 6.6）。
+
+---
+
+## 6. Deep Dive
+
+### 6.1 短码怎么生成
+- **问题**：要同时满足唯一、短、不能顺序猜测，而且多台机器并发生成时不能冲突。
+- **先分清两件事**，它们经常被混在一起：
+  - **ID 从哪来**：自增主键、号段、雪花算法、预生成池（KGS）
+  - **怎么变成短码**：Base62 编码、加密打乱、哈希截断
+
+**方案对比**：
+| 方案 | 做法 | 优点 | 代价 |
+|---|---|---|---|
+| A. 哈希截断 | `MD5 / SHA-256(long_url)` 取前 7 位 | 无状态；同一输入得到同一结果 | 哈希本身是定长摘要，截断到 7 位后，约 235 万条就预计出现第一次冲突（生日问题）。必须检查冲突并加盐重试 |
+| B. 随机码 + 条件写入 | 随机生成 7 位，已存在就重试 | 最简单，不需要发号器，也不能猜测 | 占用率越高，重试越多（10% 时平均约 1.1 次）；无法离线判断一个短码是否有效 |
+| C. 数据库自增 ID + Base62 | 插入一行，拿到主键再编码 | 不冲突，实现简单 | 单点写入；**短码连续，可以遍历，还会泄露业务量** |
+| D. 预生成池（KGS） | 离线生成一批 `ID-短码` 对，放进"未使用 Key"表或消息队列，创建时消费一个 | 在线路径快，并发消费不冲突 | 多一个有状态的服务；要管理"已使用 / 未使用"状态，还要避免单点故障 |
+| E. 雪花算法 | 时间戳 + 机器号 + 序列号 | 不需要中心节点 | 64 位编码后最长 11 位，**太长**；而且可以推断创建时间 |
+| **F. 号段 + PRP + Base62** | 每台机器领一段 ID，本地加密打乱后编码 | 不冲突、长度固定、不连续，发号器几乎没有压力 | 要保护密钥，而且密钥不能随便换 |
+
+> KGS（Key Generation Service）是一种**发放 key 的服务**，不是编码算法，不能和 MD5、SHA-256 并列。
+
+- **选择**：**F**，并且写入时仍然使用条件写入作为最后一道防线。
+- **何时改选**：如果不需要"离线判断短码是否有效"（见 6.4），B 更简单，也完全可用。
+
+**号段（Range Allocation）**：
+```sql
+-- PostgreSQL 写法。每个实例一次领 10 万个 ID，之后在内存里自增
+UPDATE id_allocator SET next_id = next_id + 100000 RETURNING next_id - 100000 AS range_start;
+```
+- KV 数据库没有自增主键，但支持原子加（如 DynamoDB 的 `ADD`），用一行计数器就能实现，不必引入新的依赖。
+- 实例重启会浪费剩下的号段。假设 20 个实例，每天发布 5 次，最多浪费 1000 万个 ID，约为日用量的 10%，可以接受；号段若设成 100 万，浪费就会和日用量一样多。
+- **双缓冲**：用到一半时提前领下一段。峰值时每个实例约 250 QPS，剩下的 5 万个 ID 还能撑约 200 秒，发号器短暂故障不影响创建。
+
+**PRP（Pseudorandom Permutation，伪随机置换）**：把 `[0, N)` 里的每个数一一映射到同一范围里的另一个数，看起来是乱的，但保证不冲突，因为它能被还原。也就是用单射加密的思想，把自增 ID 映射到另一个看似随机的数，避免外部推测有多少条记录。原理见 [lurand.go](../../../Common%20Algorithm%20and%20Theory/lurand.go)。
+
 ```java
-String idToShortURL(long id) {
-    // Map to store 62 possible characters
-    String validChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    char[] charMap = validChars.toCharArray();
+final class ShortCode {
+    private static final String ALPHABET =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    private static final int LEN = 7;
+    private static final long N = 3_521_614_606_208L;   // 62^7
+    private static final int HALF = 21;                 // 2^42 ≥ 62^7，左右各 21 位
+    private static final long MASK = (1L << HALF) - 1;
+    private static final int ROUNDS = 10;
+    private final SecretKeySpec key;
 
-    StringBuilder shorturl = new StringBuilder();
+    ShortCode(byte[] secret) { key = new SecretKeySpec(secret, "HmacSHA256"); }
 
-    // Convert given integer id to a base 62 number
-    while (id > 0L) {
-        shorturl.append(charMap[(int) (id % 62)]);
-        id = id / 62;
+    /** 递增 ID → 看起来随机的 7 位短码 */
+    String encode(long id) {
+        if (id < 0 || id >= N) throw new IllegalArgumentException("id out of range");
+        long x = id;
+        do { x = permute(x, true); } while (x >= N);    // cycle-walking，平均约 1.25 次
+        char[] out = new char[LEN];
+        for (int i = LEN - 1; i >= 0; i--) {            // 从低位填起，高位自动补 'a'（值为 0）
+            out[i] = ALPHABET.charAt((int) (x % 62));
+            x /= 62;
+        }
+        return new String(out);
     }
 
-    // Reverse shortURL to complete base conversion
-    shorturl.reverse();
-
-    return shorturl.toString();
-}
-
-// Function to get integer ID back from a short url
-long shortURLtoID(String shortURL) {
-    long id = 0L; // initialize result
-
-    // A simple base conversion logic
-    for (int i=0; i < shortURL.length(); i++) {
-        char c = shortURL.charAt(i);
-        if ('a' <= c && c <= 'z') id = id*62 + c - 'a';
-        if ('A' <= c && c <= 'Z') id = id*62 + c - 'A' + 26;
-        if ('0' <= c && c <= '9') id = id*62 + c - '0' + 52;
+    /** 短码 → ID；格式非法时返回 -1 */
+    long decode(String code) {
+        if (code.length() != LEN) return -1;
+        long x = 0;
+        for (int i = 0; i < LEN; i++) {
+            int d = ALPHABET.indexOf(code.charAt(i));
+            if (d < 0) return -1;
+            x = x * 62 + d;
+        }
+        do { x = permute(x, false); } while (x >= N);
+        return x;
     }
-    return id;
+
+    /** Feistel 网络：每一轮都能倒推，所以整体是一一对应，不会冲突 */
+    private long permute(long x, boolean forward) {
+        long left = x >>> HALF, right = x & MASK;
+        for (int i = 0; i < ROUNDS; i++) {
+            if (forward) {
+                long next = left ^ f(i, right);
+                left = right;
+                right = next;
+            } else {
+                long prev = right ^ f(ROUNDS - 1 - i, left);
+                right = left;
+                left = prev;
+            }
+        }
+        return (left << HALF) | right;
+    }
+
+    private long f(int round, long half) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(key);
+            byte[] h = mac.doFinal(ByteBuffer.allocate(12).putInt(round).putLong(half).array());
+            return ByteBuffer.wrap(h).getLong() & MASK;
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
+    }
 }
 ```
-  
-**Multiple machines:**  
-  
-If we are dealing with massive data of our service, distributed storage can increase our capacity. The idea is simple, get a hash code from original URL and go to corresponding machine then use the same process as a single machine. For routing to the correct node in cluster, Consistent Hashing is commonly used.  
-  
-Following is the pseudo code for example,  
-  
-**Get shortened URL**  
-  
-* hash original URL string to 2 digits as hashed value hash_val
-* use hash_val to locate machine on the ring
-* insert original URL into the database and use getShortURL function to get shortened URL short_url
-* Combine hash_val and short_url as our final_short_url (length=8) and return to the user  
-  
-**Retrieve original from short URL**  
-  
-* get first two chars in final_short_url as hash_val
-* use hash_val to locate the machine
-* find the row in the table by rest of 6 chars in final_short_url as short_url
-* return original_url to the user  
-  
-**Other factors:**  
-  
-* 快速检查 URL 是否已有、已处理过 - 用布隆过滤器（用于高效检索一个元素是否在一个集合中）。如果这个 URL 已被移除（比如长久未用），则可以 Count–Min Sketch 算法替代布隆过滤器或使用变种 Counting Bloom Filter，解决传统布隆过滤器不能删除记录的缺陷。
-* Design Distributed ID Generator（[雪花算法](https://zh.wikipedia.org/wiki/%E9%9B%AA%E8%8A%B1%E7%AE%97%E6%B3%95)）
-* One thing I’d like to further discuss here is that by using GUID (Globally Unique Identifier) as the entry ID, what would be pros/cons versus incremental ID in this problem? If you dig into the insert/query process, you will notice that using random string as IDs may sacrifice performance a little bit. More specifically, when you already have millions of records, insertion can be costly. Since IDs are not sequential, so every time a new record is inserted, the database needs to go look at the correct page for this ID. However, when using incremental IDs, insertion can be much easier – just go to the last page.  
-  
+- 代码省略了 import。示例（密钥为 `demo-secret`）：ID `0, 1, 2` 得到 `z281UpO`、`77EDoAh`、`ISkjraO`，看不出先后。
+- **Base62 是进制转换**，不是简单的一次取模：反复对 62 取余得到每一位，再除以 62。先补齐到 7 位，否则小 ID 会得到长度不一的短码，ID 为 0 时甚至得到空字符串。
+- 上面的代码用于讲清原理。生产环境优先采用经过审查的格式保留加密（Format-Preserving Encryption），如 NIST SP 800-38G 的 FF1。
+- **密钥不能直接轮换**：同一个 ID 空间换了密钥，新短码可能和旧短码撞上。密钥泄露的后果是短码可以被遍历，不会造成重复。真要更换时，靠条件写入发现冲突并换下一个 ID，或者直接启用 8 位短码的新空间。
+
+### 6.2 跳转路径：301 还是 302，以及缓存
+**重定向状态码**：
+| | 301 永久重定向 | 302 临时重定向 |
+|---|---|---|
+| 浏览器缓存 | 默认可以缓存，之后的点击可能不再经过我们 | 默认不缓存，每次都经过我们 |
+| 服务器压力 | 小 | 大 |
+| 点击统计 | 会漏掉重复点击 | 完整 |
+| 停用 / 封禁 | 已缓存的浏览器**收不到** | 立即生效 |
+
+- **选择**：302，并显式加上 `Cache-Control: private, no-store`。能撤回恶意链接，比省下的请求更重要。
+- **何时改选**：不需要统计、目标永不改变，而且看重 SEO 权重传递时，用 301，并配上较短的 `max-age`，给自己留退路。
+
+**多级缓存**：
+| 层 | 作用 | TTL |
+|---|---|---|
+| L1 进程内（Caffeine） | 挡住爆款链接，避免单个 Redis 分片被打满 | 10 秒 |
+| L2 Redis | 存放每天活跃的链接 | 1 小时，加随机抖动 |
+| 空值缓存 | 挡住重复访问不存在的短码 | 30 秒 |
+
+- **淘汰策略**：链接的热度差别很大，适合 LRU（Least Recently Used，淘汰最久没被访问的）或 LFU（淘汰访问频率最低的）。单机 LRU 可以用哈希表加双向链表实现，Java 的 `LinkedHashMap` 自带这个能力；线上直接用 Caffeine 和 Redis 自带的策略。
+- **热点链接**：明星发一条短链接，可能瞬间几十万 QPS。映射几乎不变，所以 L1 非常有效：300 个实例各自每 10 秒回源一次，Redis 只会看到 30 QPS。热点、击穿、雪崩的完整讨论见 [分布式缓存第 6 节](./Design%20a%20Redis%20Distributed%20Cache.md#6-deep-dive)。
+- **封禁时写入，而不是删除**：把 `BLOCKED` 状态写进 Redis，回填时只在 key 不存在时才写（`SET NX`）。如果只是删除，并发的读请求可能从延迟的副本读到旧数据，又把它填回缓存。
+
+### 6.3 长链接去重与自定义短链接
+**先问要不要去重**。全局去重听起来省空间，但会带来麻烦：两个用户共用一个短码，点击统计混在一起；一个人设置过期或停用，会影响另一个人。
+- **选择**：默认每次都生成新短码；`reuse_existing = true` 时，只在**同一用户内**复用。
+- **何时改选**：没有账号体系、没有统计和过期的纯工具，可以做全局去重。
+
+**怎么查重**（三种手段可以叠加）：
+1. **哈希列 + 索引**（适合关系型数据库）：长链接是很长的字符串，直接建索引又大又慢。写入时多存一列定长的哈希值并建索引，查询时先按哈希缩小范围，再比较原文：
+   ```sql
+   SELECT code FROM short_links WHERE url_hash = ? AND long_url = ?;
+   ```
+   这和 Java 的 `hashCode()` + `equals()` 是同一个思路：先用哈希快速定位，再用原文确认。哈希算法选得好，冲突就少。
+2. **布隆过滤器（Bloom Filter）**：放在数据库前面。它说"不存在"，就一定不存在，可以跳过查询；它说"存在"，只是**可能**存在，还要去数据库确认。
+   - 普通布隆过滤器不能删除元素。链接会过期的话，可以用 Counting Bloom Filter（每一位换成计数器），或者按时间分段，整段淘汰。
+   - [Count-Min Sketch](../../../Common%20Algorithm%20and%20Theory/Count-Min-Sketch.md) 用来**估算频率**，更适合找热点链接，不是布隆过滤器的首选替代。
+3. **去重表（本文采用）**：KV 数据库没有方便的二级唯一约束，所以单独建一张 `url_dedup` 表，用完整的 SHA-256 做主键。
+
+- **并发问题**：两个请求同时发现"不存在"，就会各建一个。先查后写不安全，必须用**条件写入**占用 `url_dedup`，失败的一方改用里面已有的短码。它夹在幂等记录和短链接两步之间，同样不需要事务（见 6.6）。
+- **复用前检查状态**：已有的短链接如果过期或被封禁，不能返回，应当新建并更新去重表。
+- **规范化要保守**：可以统一协议和域名的大小写、去掉默认端口。不要调整查询参数顺序，也不要删参数，否则可能改变链接的含义。
+
+**自定义短链接**：
+- 和生成的短码共用一张表，靠主键保证唯一，用条件写入占用。已被别的操作占用就返回 409；如果就是这次操作自己写的，则按成功返回（见 6.6）。指定自定义别名时不走长链接去重。
+- **不要把自定义别名换算成 ID 再查重**：11 位以上的 Base62 会超出 64 位整数；而且用户占用的别名，可能正好等于将来要发出的某个 ID。
+- **把两个空间隔开**：规定自定义别名不能是 7 位或 8 位的纯字母数字（8 位留给将来扩容），例如要求包含连字符。这样两边永远不会相撞。
+- 保留词（`api`、`admin`、`login`）和品牌词要有黑名单，防止冒充。
+
+### 6.4 滥用、枚举与封禁
+短链接天然隐藏目标地址，是钓鱼和垃圾信息的常用工具。**最严重的后果是整个域名被浏览器或邮件服务商列入黑名单**，所有用户的链接一起失效，影响比多数宕机都大。
+
+| 威胁 | 应对 |
+|---|---|
+| 钓鱼 / 恶意软件 | 创建时查恶意链接库（如 Google Web Risk）；**上线后定期复扫**，因为目标网站可能之后才变坏；提供举报入口 |
+| 批量创建垃圾链接 | 按用户、API key、IP 限流（见 [限流器](../README.md#设计-api-rate-limiter)）；匿名用户额度更低 |
+| 顺序遍历 | PRP 打乱（6.1） |
+| 随机扫描 | 按 IP 限制 404 的次数；离线拒绝无效短码（见下） |
+| 域名被整体拉黑 | 免费用户、付费用户、管理后台使用不同域名，隔离风险；企业客户使用自己的域名 |
+| 非法协议、循环跳转 | 只允许 `http` / `https`；拒绝指向自己域名的链接 |
+
+- **离线拒绝无效短码**：短码可以还原成 ID。如果 ID 大于"已分配的最大 ID + 1000 万"，它一定不存在，直接返回 404。第 1 年末占用率约 1%，约 99% 的随机扫描在这一步就被挡掉，不会打到数据库。加上 1000 万的余量，是为了容忍各实例看到的最大值略有延迟。
+- **"不可猜测"有上限**：短码不能当密码用。2016 年的论文 *Gone in Six Characters* 指出，云盘和地图服务的短链接 token 太短，可以被暴力枚举，相当于把分享的内容公开。敏感链接应该加登录，或者使用 22 位以上（约 128 bit）的随机码。
+- **封禁的生效时间**：写 KV → 写各 Region 的 Redis → L1 最多 10 秒后过期。目标是 1 分钟内全网生效。这是选择 302 和短 L1 TTL 的直接原因。
+
+### 6.5 过期与清理
+- **过期靠读时判断，不靠删除**：跳转时检查 `expires_at`，到期立刻返回 410。物理删除只是为了回收空间，晚几天没有关系。
+- **清理方式**：
+  - 数据库自带 TTL：DynamoDB 通常在到期后几天内删除，期间仍然可能读到，所以读时判断不能省。单 Region 的 TTL 删除不消耗写容量，全局表复制到其他 Region 的删除会计费。
+  - 自己写定时任务：按 `purge_at` 小批量扫描删除，避开高峰，避免一次删太多影响线上。
+- 缓存的 TTL 取 `min(1 小时, 距离过期的时间)`，缓存端自然不会返回过期链接。
+- **短码永不复用**：旧链接还印在海报、邮件和网页里，复用会把旧流量导向新主人的网站，是安全问题。生成的短码来自只增不减的 ID，天然不复用；自定义别名删除后要保留一条墓碑记录，防止别人抢注。
+
+### 6.6 创建的幂等：没有跨记录事务怎么办
+- **问题**：一次创建要写两条记录，幂等记录和短链接，中间随时可能崩溃。最直接的想法是放进一个事务，但**很多 KV 不支持跨记录事务，或者限制很多**：
+
+| 数据库 | 单条记录原子条件写入 | 跨记录事务 |
+|---|---|---|
+| DynamoDB | 有，`attribute_not_exists` | 有（`TransactWriteItems`），写入按两倍计费；MRSC 全局表不支持 |
+| MongoDB | 有，单文档原子 | 副本集需 4.0 以上，分片集群需 4.2 以上 |
+| Cassandra | 有，`IF NOT EXISTS`（LWT，走 Paxos，比普通写慢） | 正式版的条件批处理只能在同一分区内；跨分区事务（Accord）在 6.0，截至 2026-12 仍是 alpha |
+| HBase | 有，单行（`checkAndMutate`） | 官方语义不保证跨行原子 |
+| Bigtable | 有，单行（`CheckAndMutateRow`） | 批量写 `MutateRows` 整体不是原子的 |
+| Redis | 有，`SET NX` | `MULTI` 或 Lua 不会被其他命令插入，但**不回滚**；Cluster 下 key 必须在同一个 slot |
+
+**方案对比**：
+| 方案 | 做法 | 代价 |
+|---|---|---|
+| A. 先写短链接，再写幂等记录 | 普通两步写 | **有漏洞**：中间崩溃后，重试查不到幂等记录，会再建一个短链接 |
+| B. 跨记录事务 | 两条一起成功或失败 | 逻辑最直观，但绑定特定数据库和版本；DynamoDB 上写入费用翻倍 |
+| **C. 先定结果，再执行可重复的步骤** | 先条件写入幂等记录，把短码定下来，再条件写入短链接 | 要想清楚重试和并发；可能留下没有对应短链接的幂等记录，过期后自动清理 |
+
+- **选择**：**C**。它只需要单条记录的条件写入，换数据库也能用。
+- **何时改选**：用的是关系型数据库（如 v0 的 PostgreSQL），直接用本地事务，最简单。一次操作要同时改多条**已有**记录、中间状态又不能被看到时（如转账），C 不够用，需要真正的事务。
+
+**步骤**：
+```text
+1. 取一个候选短码 X（自定义别名则 X = 别名）
+
+2. 条件写入幂等记录 (owner_id, idempotency_key) → {request_hash, code: X}
+   条件：记录不存在，或已过期
+   ├─ 成功 → 用 X
+   └─ 已存在 → request_hash 不同：返回 422
+               相同：放弃 X，改用记录里的 code
+
+3. 条件写入短链接 code → {long_url, ..., create_op}
+   条件：code 不存在
+   ├─ 成功 → 返回 code
+   └─ 已存在 → create_op 和自己相同：就是这次操作写的，返回 code
+               不同，且是自定义别名：返回 409
+               不同，且是生成的短码：发号出了问题，执行第 4 步
+
+4. 取新短码 Y，条件更新幂等记录，条件是 code 仍等于旧值
+   不论成败，都重新读出 code，回到第 3 步
 ```
-You can connect with original author here: https://www.linkedin.com/in/shashi-bhushan-kumar-709a05b5/
-```  
-References:  
-http://blog.gainlo.co/index.php/2016/03/08/system-design-interview-question-create-tinyurl-system/  
-https://www.geeksforgeeks.org/how-to-design-a-tiny-url-or-url-shortener/  
+
+**为什么正确**：第 2 步之后，这次操作的短码就确定了。后面每一步都可以重复执行，结果不变，所以崩溃或超时后，从头重做即可，**不需要知道上次做到了哪里**。
+
+| 场景 | 结果 |
+|---|---|
+| 第 2、3 步之间崩溃 | 重试读到同一个短码，补完第 3 步 |
+| 写入超时，不知道是否成功 | 当作没成功，从头重做，结果一样 |
+| 两个并发请求带同一个键 | 只有一个能写入幂等记录，另一个读到它的短码；两边都执行第 3 步，后到的发现 `create_op` 相同，返回同一个短码。不需要"处理中"状态，也不需要锁 |
+| 自定义别名被别人占用 | 返回 409，幂等记录**保留不删**：同一个键重试仍然得到 409；用户换别名属于新的操作，客户端要换新键。主动删除反而可能误删并发请求正在用的记录 |
+| 用户放弃重试 | 留下一条幂等记录，浪费一个 ID，24 小时后过期 |
+| 幂等记录过期后才来重试 | 自定义别名：`create_op` 仍然相同，返回原链接。生成的短码：视为新操作，会多建一个短链接。所以要约定客户端最多重试多久，并且远小于 24 小时 |
+
+**容易出错的地方**：
+- **判断"是不是自己写的"不能只比较长链接**：同一用户用两个不同的键提交同一个链接和别名，是两次操作。`create_op` 由用户、幂等键和请求体哈希算出，重试时能得到同样的值，不需要额外存储状态。
+- **读幂等记录必须强一致**：读到旧副本会误以为记录不存在。DynamoDB 可以让失败的条件写入直接带回已有记录（`ReturnValuesOnConditionCheckFailure`），省掉一次读取。
+- **TTL 删除有延迟**，所以第 2 步的条件要包含"已过期"，不能只判断"不存在"。
+- **短链接的保留时间必须比幂等记录长**：`purge_at` 至少是过期后 30 天，远大于 24 小时，不会出现幂等记录还在、短链接已被清掉的情况。
+
+**开启 `reuse_existing` 时**，在第 2、3 步之间多一步：条件写入 `url_dedup`。已有可用的短码，就用第 4 步的方式把幂等记录改成它。此时第 3 步的判断放宽为"同一用户、同一长链接"，因为这个短码可能是另一次操作写的；如果那次操作中途崩溃，短链接还不存在，就由当前请求补写。
+
+> 这个思路不限于 KV：**先持久化"打算做什么"，再执行可以重复的动作**。跨服务调用也一样，例如支付系统先保存 `psp_idempotency_key`，再调用 PSP。参见 [幂等实现](../幂等实现.md)、[分布式事务](../分布式事务.md)。
+
+---
+
+## 7. 失败模式与恢复
+| 故障场景 | 影响 | 检测 | 止损 | 修复 |
+|---|---|---|---|---|
+| Redis 整体不可用 | 读流量压到 KV，平均从 5k 升到约 70k QPS（L1 挡住约 30%） | 命中率骤降、KV 限流 | 延长 L1 的 TTL；合并并发回源；优先保跳转，暂停统计查询和后台任务 | 逐步放量预热 |
+| KV 不可用 | 未缓存的链接无法跳转，创建失败 | 错误率 | 已缓存的继续服务，允许返回略旧的数据；未命中返回 503，**不能返回 404** | 切换到其他 Region 的副本 |
+| 发号器不可用 | 号段用完后无法创建 | 剩余号段水位 | 双缓冲撑约 200 秒；跳转不受影响 | 恢复或切换 |
+| **发号器回退**（从旧备份恢复，或切换时未同步完） | 重复发放已用过的 ID | 短码冲突率突增 | **条件写入挡住覆盖**，没有链接被改写 | 把 `next_id` 向前跳过足够大的一段 |
+| 创建过程中实例崩溃 | 幂等记录已写，短链接还没写 | 有幂等记录但没有短链接的数量（抽样） | 客户端用同一个幂等键重试 | 重试自动补完；不再重试的 24 小时后过期（见 6.6） |
+| Kafka 不可用 | 点击统计缺失 | 发送失败率、本地缓冲水位 | 丢弃事件，不阻塞跳转 | 从负载均衡或访问日志补算 |
+| 域名被列入黑名单 | 该域名所有链接被浏览器拦截 | 定期查询自己域名的状态、流量骤降 | 封禁违规链接并申诉 | 按风险等级拆分域名 |
+| 域名过期 / 证书过期 | **全部**短链接失效 | 到期前 60 / 30 / 7 天告警 | — | 自动续期、注册商锁定 |
+| 错误发布改动了编码逻辑 | 新短码异常，或旧短码无法识别 | 固定测试向量（ID → 短码） | 回滚；跳转按 `code` 直接查询，不依赖换算 | — |
+| 整个 Region 故障 | 该 Region 的跳转中断 | 健康检查 | 流量切到其他 Region | 见第 8 节 v3 |
+
+---
+
+## 8. 演进路径
+- **v0 / MVP**：单个服务 + 一个 PostgreSQL。用自增序列加 PRP 生成短码，提供 302 跳转。每天 100 万条以内，一年约 180 GB，一主一备就够。
+- **v1**：加 Redis，跳转和创建拆成两个服务，点击事件改为异步。
+  - 触发信号：读流量影响到写入，或者创建侧的发布影响了跳转。
+- **v2（本文主体）**：映射迁到分布式 KV，使用号段发号，建立反滥用流程。
+  - 触发信号：单表接近 1 TB，备份、加索引、清理开始吃力。
+- **v3（多 Region）**：各 Region 就近跳转，创建集中在一个主 Region。
+
+**v1 → v2 迁移**（PostgreSQL → KV）。映射几乎不变，所以迁移比一般业务容易：
+1. 双写：新建和状态修改同时写两边，以 PostgreSQL 为准。
+2. 回填历史数据，使用条件写入，避免覆盖更新的状态。
+3. 影子读：跳转时抽样读 KV，比较结果。
+4. 按比例把读切到 KV，再把写切过去。号段从 `max(id)` 之后开始。
+5. 回滚：保留一段时间的反向双写，随时可以切回 PostgreSQL。
+
+**v3 多 Region 的关键决定**：
+- **为什么创建不能多地写**：DynamoDB 全局表默认是异步复制（MREC），冲突时最后写入者胜出（Last-writer-wins）。两个 Region 同时占用同一个自定义别名，两边都会成功，随后一方被悄悄覆盖。
+- **选择**：创建都路由到主 Region，条件写入在那里判断。创建慢一点（跨洋约 100–200ms），用户可以接受。
+- **刚创建就访问**：复制通常在 1 秒内完成，但没有保证。本地查不到时，先去主 Region 确认，再返回 404。前面的"离线拒绝"保证了这条路径不会被扫描流量放大。
+- **主 Region 切换**：发号器的计数可能没同步完，切换时先把 `next_id` 向前跳一大段，再开放创建。幂等记录也可能没同步完，切换前后的重试可能多建一个短链接，可以接受。
+- **何时改选**：如果创建也必须在单个 Region 故障时零数据丢失，可以评估强一致的全局表（MRSC）。它固定使用三个 Region，不支持事务和 TTL。6.6 的方案不依赖事务，幂等和去重可以照用；过期清理要自己写任务。
+
+---
+
+## 9. 可运维性
+- **SLI / SLO**：
+  - 跳转成功率 99.99%（每月约 4.3 分钟错误预算）、服务端 P99 < 20ms
+  - 创建成功率 99.9%、P99 < 200ms
+  - 封禁生效时间 < 1 分钟
+- **遥测（Telemetry）**：L1 / Redis 命中率、404 比例、短码冲突率（只统计 6.6 第 4 步，不含正常重试）、剩余号段、KV 限流次数、点击事件丢弃率、每天封禁数、自有域名的信誉状态。
+- **告警分级**：
+  - page：跳转成功率下降、**短码冲突率突增**（正常应该接近 0，说明发号出了问题）、域名被拉黑
+  - ticket：命中率缓慢下降、统计延迟、证书 60 天内到期
+- **外部探测**：从多个地区定期访问一组固定的短链接，覆盖 DNS、证书、负载均衡这些服务内部看不到的环节。
+- **Runbook（跳转错误率上升）**：① 用固定短链接判断是全部失败还是部分失败；② 看 404 和 5xx 哪个在涨：404 涨多半是扫描，5xx 涨是依赖故障；③ 查最近的发布和配置变更，先回滚再排查。
+
+---
+
+## 10. 成本
+按 AWS 美东公开价估算（2026-12 查询，未计折扣，只看数量级）：
+| 项目 | 计算 | 每月 |
+|---|---|---|
+| KV 写入 | 3B × 2 条（短链接 + 幂等记录）× $0.625 / 百万 | ~$3.8k（不含索引和去重表；改用事务写入则翻倍，约 $7.5k） |
+| KV 读取 | 300B × 5% 未命中 × 0.5 RRU × $0.125 / 百万 | ~$0.9k |
+| KV 存储（第 5 年，91 TB） | 91,000 GB × $0.25 | ~$23k |
+| 入口：TLS 在 NLB 上终结 | 100k 新连接/s ÷ 50 = 2,000 NLCU × $0.006 × 730h | ~$8.8k |
+| 入口：NLB 只转发 TCP，自己终结 TLS | 100k ÷ 800 = 125 NLCU | ~$0.5k + 机器 |
+| **对比：全部跳转走 CDN** | 300B × $0.01 / 万次请求 | **~$300k** |
+
+**成本结论**：
+1. **按请求计费的产品要小心**。短链接响应极小、次数极多，正好是 CDN 按次计费最不划算的形态，所以跳转没有放在 CDN 后面。请求量小，或者能谈到很低的单价时，CDN 的就近接入仍然值得。
+2. **连接是隐藏成本**：每次点击往往来自不同的人，几乎都是新的 TLS 连接，难以复用。压测要按"每秒新建连接数"来做，不能只看 QPS。
+3. **存储是 KV 的大头**，第 5 年约占 KV 费用的八成。没人访问的旧链接占了多数，可以放进更便宜的存储层级，也可以给免费用户设置默认过期时间。
+4. **点击原始事件**压缩后仍然很大：只保留 30 天明细，长期只存按小时、按天的聚合。
+
+---
+
+## 11. 组织与边界
+- **短链平台团队**：跳转、创建、发号、域名和证书、SLA。
+- **信任与安全团队（Trust & Safety）**：恶意链接规则、举报处理、申诉。平台提供封禁接口和生效时间承诺，策略由对方决定。
+- **数据团队**：消费点击事件，约定好 Schema 和"可能少量丢失"的语义。计费如果依赖点击数，要先明确这条约束。
+- **法务与隐私**：点击事件里的 IP 和 User-Agent 可能属于个人数据，要确定保留期限，并支持删除。
+- **长期承诺**：短链接的寿命往往比团队更长。Google 在 2018 年宣布停用 goo.gl，2024 年宣布旧链接将在 2025-08-25 之后全部失效，临近时又改为保留仍在使用的链接。立项时就要写明：谁长期续费域名，停服时如何导出映射。
+
+---
+
+## 12. 反向论证：何时不该这么设计
+- **内部工具，或者每天几万条** → 一个 PostgreSQL 加一个服务就够了，不需要 KV、号段和多级缓存。
+- **只想要短一点的链接** → 直接买现成服务，或者用自己的域名加静态重定向规则。反滥用的长期人力，往往比服务器更贵。
+- **可能被挑战："有了条件写入，为什么还要号段和 PRP？随机码不就行了？"** → 确实可以，而且更简单。多付出的复杂度换来两点：短码可以离线验证，挡住随机扫描；占用率变高后也不需要重试。如果这两点不重要，就选随机码。
+- **可能被挑战："幂等记录和短链接要写两条，KV 没有事务怎么办？"** → 不需要事务。先用条件写入把短码定在幂等记录里，后面的步骤都可以安全重做（见 6.6）。
+- **可能被挑战："为什么不用哈希，相同链接自动得到相同短码？"** → 截断后一定要处理冲突，加盐之后"相同输入得到相同结果"也就不再成立；而且多数产品并不希望不同用户共用一个短码。
+- **可能被挑战："点击统计能不能精确？"** → 这条路径选择了可用性，会少量丢失，还混有爬虫和链接预览。要用于计费，就得改成先可靠落盘再返回，并接受更高的延迟。
+
+---
+
+## 13. 参考
+- [RFC 9110：HTTP Semantics（3xx 重定向）](https://www.rfc-editor.org/rfc/rfc9110.html#name-redirection-3xx)
+- [Gone in Six Characters: Short URLs Considered Harmful for Cloud Services](https://arxiv.org/abs/1604.02734)
+- [NIST SP 800-38G Rev. 1（格式保留加密，草案）](https://csrc.nist.gov/pubs/sp/800/38/g/r1/2pd)
+- [Google URL Shortener 停用公告与更新](https://developers.googleblog.com/en/google-url-shortener-links-will-no-longer-be-available/)
+- DynamoDB：[全局表设计](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-global-table-design.html)、[TTL](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html)、[按需定价](https://aws.amazon.com/dynamodb/pricing/on-demand)
+- 事务支持：[MongoDB](https://www.mongodb.com/docs/manual/core/transactions/)、[Cassandra 条件批处理](https://docs.datastax.com/en/cql-oss/3.3/cql/cql_reference/cqlBatch.html)、[Cassandra 6 与 Accord](https://thenewstack.io/apache-cassandra-6-features/)、[HBase](https://hbase.apache.org/acid-semantics/)、[Bigtable](https://docs.cloud.google.com/bigtable/docs/writes)、[Redis](https://redis.io/docs/latest/develop/using-commands/transactions/)
+- [Elastic Load Balancing 定价](https://aws.amazon.com/elasticloadbalancing/pricing/)、[CloudFront 定价整理（CloudZero）](https://www.cloudzero.com/blog/cloudfront-pricing)
+- [Gainlo: Create a TinyURL System](http://blog.gainlo.co/index.php/2016/03/08/system-design-interview-question-create-tinyurl-system/)
+- [GeeksforGeeks: How to design a tiny URL or URL shortener](https://www.geeksforgeeks.org/how-to-design-a-tiny-url-or-url-shortener/)
+- 本文早期版本的部分内容来自 [Shashi Bhushan Kumar](https://www.linkedin.com/in/shashi-bhushan-kumar-709a05b5/)
+- 本仓库：[分布式 Unique ID Generator](../README.md#设计分布式-unique-id-generator计数器)、[雪花算法](../../../Common%20Algorithm%20and%20Theory/雪花算法.md)、[一致性哈希](../一致性哈希.md)、[Caching](../Caching.md)
