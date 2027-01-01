@@ -251,6 +251,7 @@ This personal Blog contains explanation and **Java library/template implementati
           - 图姆-库克乘法 | Toom-Cook Multiplication (时间复杂度 `O(N^log3(5))`，即 `O(N^1.465)`，是 Karatsuba 乘法的推广、泛化，通过将两个整数分别拆分为三部分，利用多项式求值与插值，将原本需要 9 次递归乘法的问题优化为 5 次)
     - [组合 | Combinatorics](../Computer%20Science%20Maths/Combinatorics.md)
       - [鸽巢原理 | Pigeonhole Principle](./鸽巢原理.md)
+        - [Quorum 算法 | Quorum](./Quorum算法.md#为什么一定重叠鸽巢原理) (鸽巢原理的应用，`W + R > N` 时读和写必有共同的副本)
       - 容斥原理 | Inclusion–Exclusion Principle ([Wiki](https://oi-wiki.org/math/combinatorics/inclusion-exclusion-principle/))
     - 数论 | Number Theory
       - [取模运算 | Modulo](./取模运算.md)
