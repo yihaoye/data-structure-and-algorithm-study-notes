@@ -1,7 +1,7 @@
 # 设计分布式 KV 存储（Distributed Key-Value Store, Dynamo 风格）
 
 **完成度**：✅ Staff 部分完成（结构见 [_TEMPLATE-Staff.md](./_TEMPLATE-Staff.md)）
-**最近复习**：未复习（写于 2026-12-30）
+**最近复习**：2027-01-01
 
 ---
 
