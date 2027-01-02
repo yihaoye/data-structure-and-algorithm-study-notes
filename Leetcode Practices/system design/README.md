@@ -1976,7 +1976,7 @@ Redis：
 
 ## 设计 Amazon（电商、秒杀网站）
 🔗 [完整题解：秒杀系统（Staff 版）](./example%20questions/Design%20a%20Flash%20Sale%20System.md) ✅ 难点是尽早拒绝注定买不到的请求、单行库存热点，以及 Redis 和数据库不一致时仍不超卖。  
-普通电商下单参考：[AMZ Order System](./example%20questions/AMZ%20Order%20System.md)
+普通电商下单：[从普通电商到秒杀](./example%20questions/Design%20a%20Flash%20Sale%20System.md#从普通电商到秒杀)，其他参考：[AMZ Order System](./example%20questions/AMZ%20Order%20System.md)
 
 
 ## 设计搜索引擎 Twitter Search
