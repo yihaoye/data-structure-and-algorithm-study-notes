@@ -547,3 +547,47 @@ ORDER BY total LIMIT 20;
 - 其他人的设计：[酒店预订架构](https://medium.com/nerd-for-tech/system-design-architecture-for-hotel-booking-apps-like-airbnb-oyo-6efb4f4dddd7)、[Airbnb](https://interviewnoodle.com/hotel-booking-system-design-airbnb-1283bbef71ac)、[视频讲解](https://www.youtube.com/watch?v=YyOXt2MEkv4)
 - OOD 版本：[Hotel Management System](../../object%20oriented%20design/grok%20object%20oriented%20design%20interview/4.%20Source%20Codes/Hotel%20Management%20System/)
 - 本仓库：[秒杀系统](./Design%20a%20Flash%20Sale%20System.md)、[支付系统](./Design%20a%20Payment%20System.md)、[分布式事务](../分布式事务.md)、[幂等实现](../幂等实现.md)
+
+---
+
+## 14. 原笔记：酒店预订系统
+原来 README 里的笔记，文字保持原样。
+
+<details>
+<summary>展开原笔记</summary>
+
+Example: Booking.com, Airbnb  
+参考材料：  
+* https://medium.com/nerd-for-tech/system-design-architecture-for-hotel-booking-apps-like-airbnb-oyo-6efb4f4dddd7
+* https://www.youtube.com/watch?v=YyOXt2MEkv4
+* https://interviewnoodle.com/hotel-booking-system-design-airbnb-1283bbef71ac
+  
+（原白板图已按你的要求删除，新架构图见第 5 节）  
+
+上面的设计应该优化：不需要根据不同的可用日期重复每个相同的房间（room 表可以去掉 time 和 status 且 room_id 唯一），只需要在 order 表看看该房间是否已有冲突时间即可，查询可用房间的 SQL 如下：
+```sql
+-- 声明要搜索的时间段和条件
+-- SET @check_in_date = '2024-12-20';
+-- SET @check_out_date = '2024-12-27';
+-- SET @hotel_id = 123;
+-- SET @room_type = 'double_bed';
+-- 
+SELECT r.room_id, r.room_number, r.room_type
+FROM rooms AS r
+LEFT JOIN orders AS o ON r.room_id = o.room_id
+  AND :check_in_date < o.end_date   -- 关键：把时间重叠条件放在 ON 子句里
+  AND :check_out_date > o.start_date
+WHERE
+  r.hotel_id = :hotel_id
+  AND r.room_type = :room_type
+  AND o.order_id IS NULL; -- 关键：只选择没有找到重叠订单的房间
+```
+
+Other's Design  
+![](../Hotel%20Booking%20System%20Design%202.png)  
+
+OOD 还可以参考 [Hotel Management System](../../object%20oriented%20design/grok%20object%20oriented%20design%20interview/4.%20Source%20Codes/Hotel%20Management%20System/)  
+
+</details>
+
+**补充**（整合时新加）：上面的 SQL 没有过滤订单状态，已取消的订单也会占房；先查再订还有并发漏洞。修正后的写法见 [6.5](#65-其他变体座位民宿会议室)。
