@@ -426,7 +426,7 @@ COMMIT;
 **问题**：按位置、日期、剩余房间、价格和评分筛选，峰值 3 万 QPS，而且不能拖慢预订。
 
 #### 查询方案
-**选择：PostgreSQL 只读副本 + [PostGIS](../空间索引.md#postgis)（支持按距离查询的扩展），再用 Redis 缓存热门搜索**。这些条件都是结构化的，一条 SQL 就能完成筛选和排序：
+**选择：PostgreSQL 只读副本 + [PostGIS](../空间索引.md#r-树的实际使用postgis)（支持按距离查询的扩展），再用 Redis 缓存热门搜索**。这些条件都是结构化的，一条 SQL 就能完成筛选和排序：
 ```sql
 SELECT h.id, i.room_type_id, SUM(i.price_minor) AS total
 FROM hotels h JOIN room_type_inventory i ON i.hotel_id = h.id
