@@ -205,6 +205,17 @@ WHERE r.hotel_id = :hotel_id
 - 它的好处是 `rooms` 表每间房只有一行，不需要按日期重复。
 - **并发漏洞**：两个事务都查到"没有重叠订单"，各自插入，结果重叠。这叫**写偏差（Write Skew）**，默认隔离级别（PostgreSQL 的 Read Committed、MySQL 的 Repeatable Read）都防不住。`SELECT ... FOR UPDATE` 也不一定有用，因为冲突的那一行**还不存在**，没有行可锁。
 - 补救办法是先锁住 `rooms` 里的那一行，或用可串行化隔离级别加重试，或让数据库约束来挡（方案 D）。
+- **先锁 `rooms` 行的正确写法**：锁和检查必须是**两条语句**，先锁再查。
+```sql
+BEGIN;
+SELECT room_id FROM rooms WHERE room_id = :room_id FOR UPDATE;   -- 1. 锁住一定存在的行
+SELECT 1 FROM orders                                             -- 2. 拿到锁之后再查重叠
+WHERE room_id = :room_id AND status IN ('HELD', 'PAYING', 'CONFIRMED')
+  AND start_date < :check_out_date AND end_date > :check_in_date;
+INSERT INTO orders (...) VALUES (...);                           -- 3. 第 2 步没有结果才插入
+COMMIT;
+```
+  如果合成一条（查空房的同时 `FOR UPDATE`），PostgreSQL 默认隔离级别下仍会订重：等锁之前就已经取好了快照，看不到对方刚插入的订单（已在 PostgreSQL 16 上复现）。MySQL 的 Repeatable Read 下，第 1 步之前也不能有普通 SELECT，否则第 2 步会读到旧快照；或者给第 2 步也加上 `FOR UPDATE`。
 
 **选择 C**。客人订的是"一间大床房"，不关心是哪一间。占房在一个事务里完成：
 ```sql
