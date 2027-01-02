@@ -186,36 +186,8 @@ stateDiagram-v2
 | 方案 | 做法 | 问题 |
 |---|---|---|
 | A. 每间房每天一行，标记是否可用 | 直接查状态 | 房间信息按日期重复；订房型时要挑出具体一间，多人会抢同一间 |
-| B. 只存房间和订单，查有没有日期重叠 | 不重复存数据 | 见下文：单独用会有并发漏洞 |
+| B. 下单时定下具体房间，靠订单的日期是否重叠来判断 | 房间表每间只有一行 | 卖的是房型时，要先挑一间，早定房号会有碎片。**适合卖指定某一间的场景**，写法和并发陷阱见 6.5 |
 | **C. 每个房型每晚一个数量** | 条件更新 `reserved` | 不能指定房间 |
-| D. 指定房间，由数据库约束禁止重叠 | 排他约束或"每套每晚一行" | 只适合卖具体某一间的场景 |
-
-**方案 B 的查询**，用来回答"哪些具体房间在这段时间空着"：
-```sql
-SELECT r.room_id, r.room_number, r.room_type
-FROM rooms AS r
-LEFT JOIN orders AS o ON r.room_id = o.room_id
-  AND :check_in_date < o.end_date          -- 两个区间重叠的条件，必须放在 ON 里
-  AND :check_out_date > o.start_date
-  AND o.status IN ('HELD', 'PAYING', 'CONFIRMED')   -- 已取消、已过期的不算占用
-WHERE r.hotel_id = :hotel_id
-  AND r.room_type = :room_type
-  AND o.order_id IS NULL;                  -- 只留下没有重叠订单的房间
-```
-- 它的好处是 `rooms` 表每间房只有一行，不需要按日期重复。
-- **并发漏洞**：两个事务都查到"没有重叠订单"，各自插入，结果重叠。这叫**写偏差（Write Skew）**，默认隔离级别（PostgreSQL 的 Read Committed、MySQL 的 Repeatable Read）都防不住。`SELECT ... FOR UPDATE` 也不一定有用，因为冲突的那一行**还不存在**，没有行可锁。
-- 补救办法是先锁住 `rooms` 里的那一行，或用可串行化隔离级别加重试，或让数据库约束来挡（方案 D）。
-- **先锁 `rooms` 行的正确写法**：锁和检查必须是**两条语句**，先锁再查。
-```sql
-BEGIN;
-SELECT room_id FROM rooms WHERE room_id = :room_id FOR UPDATE;   -- 1. 锁住一定存在的行
-SELECT 1 FROM orders                                             -- 2. 拿到锁之后再查重叠
-WHERE room_id = :room_id AND status IN ('HELD', 'PAYING', 'CONFIRMED')
-  AND start_date < :check_out_date AND end_date > :check_in_date;
-INSERT INTO orders (...) VALUES (...);                           -- 3. 第 2 步没有结果才插入
-COMMIT;
-```
-  如果合成一条（查空房的同时 `FOR UPDATE`），PostgreSQL 默认隔离级别下仍会订重：等锁之前就已经取好了快照，看不到对方刚插入的订单（已在 PostgreSQL 16 上复现）。MySQL 的 Repeatable Read 下，第 1 步之前也不能有普通 SELECT，否则第 2 步会读到旧快照；或者给第 2 步也加上 `FOR UPDATE`。
 
 **选择 C**。客人订的是"一间大床房"，不关心是哪一间。占房在一个事务里完成：
 ```sql
@@ -278,7 +250,7 @@ ON CONFLICT DO NOTHING;
 | 逐晚条件更新，每晚都记下 `booking_id`；中途失败就逐晚释放 | 同上，且一条记录放不下 | 短时间内会占住用不上的晚数；每一步都要幂等，崩溃后要有任务继续清理 |
 | 使用数据库自带的多记录事务 | DynamoDB `TransactWriteItems`，[单次最多 100 个操作](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html)，限同一区域 | 有数量上限，冲突时整体失败，需要重试 |
 
-**何时改选**：卖的是指定的某一套或某个座位，用方案 D，见 6.5。
+**何时改选**：卖的是指定的某一套或某个座位，用方案 B 或每个单元一行，见 6.5。
 
 ### 6.2 占位与超时释放
 **问题**：用户填信息、付款要几分钟。不占住，付完款可能已经没房；占住不放，别人又订不到。
@@ -404,7 +376,32 @@ CREATE TABLE unit_bookings (
 ```
 - 这是 PostgreSQL 的**排他约束（Exclusion Constraint）**，冲突时插入直接报错，没有写偏差。插入前要先把重叠的过期占位改为 `EXPIRED`，否则会被它们挡住。
 - PostgreSQL 18 新增了更简短的 [`WITHOUT OVERLAPS`](https://neon.com/postgresql/18/temporal-constraints)，但唯一约束不能带 `WHERE`，无法忽略已取消的行，所以这里仍用排他约束。
-- **MySQL 没有这种约束**：把时间切成固定的格子（如 15 分钟），每格一行，用主键 `(unit_id, slot_start)` 防冲突；或者先锁住资源那一行，再检查重叠、插入。
+- **MySQL 没有这种约束**：把时间切成固定的格子（如 15 分钟），每格一行，用主键 `(unit_id, slot_start)` 防冲突；或者用下面的行锁写法。
+
+**不用约束，自己查重叠**。先查出这段时间空着的单元，这也是列出可选房间时用的查询：
+```sql
+SELECT r.room_id, r.room_number, r.room_type
+FROM rooms AS r
+LEFT JOIN orders AS o ON r.room_id = o.room_id
+  AND :check_in_date < o.end_date          -- 两个区间重叠的条件，必须放在 ON 里
+  AND :check_out_date > o.start_date
+  AND o.status IN ('HELD', 'PAYING', 'CONFIRMED')   -- 已取消、已过期的不算占用
+WHERE r.hotel_id = :hotel_id
+  AND r.room_type = :room_type
+  AND o.order_id IS NULL;                  -- 只留下没有重叠订单的房间
+```
+- **不能查完就插入**：两个事务都查到"没有重叠订单"，各自插入，结果重叠。这叫**写偏差（Write Skew）**，默认隔离级别（PostgreSQL 的 Read Committed、MySQL 的 Repeatable Read）都防不住。给 `orders` 加 `FOR UPDATE` 也不可靠，因为冲突的那一行**还不存在**，没有行可锁。
+- **正确写法是先锁住 `rooms` 里一定存在的那一行，再用另一条语句查重叠**：
+```sql
+BEGIN;
+SELECT room_id FROM rooms WHERE room_id = :room_id FOR UPDATE;   -- 1. 锁住一定存在的行
+SELECT 1 FROM orders                                             -- 2. 拿到锁之后再查重叠
+WHERE room_id = :room_id AND status IN ('HELD', 'PAYING', 'CONFIRMED')
+  AND start_date < :check_out_date AND end_date > :check_in_date;
+INSERT INTO orders (...) VALUES (...);                           -- 3. 第 2 步没有结果才插入
+COMMIT;
+```
+  如果合成一条（查空房的同时 `FOR UPDATE`），PostgreSQL 默认隔离级别下仍会订重：等锁之前就已经取好了快照，看不到对方刚插入的订单（已在 PostgreSQL 16 上复现）。MySQL 的 Repeatable Read 下，第 1 步之前也不能有普通 SELECT，否则第 2 步会读到旧快照；或者给第 2 步也加上 `FOR UPDATE`。
 
 ### 6.6 搜索怎么做到又快又基本准确
 **问题**：峰值 3 万 QPS，每次要判断几百家酒店在几晚里是否都有房。
