@@ -184,7 +184,7 @@ flowchart LR
 ### 6.1 URL Frontier：同时满足优先级和礼貌性（最重要）
 - **问题**：优先级希望先抓重要网站的所有页面，礼貌性要求不能连续抓同一个网站，两者冲突。
 
-**经典方案：两级队列（Mercator）**
+**经典方案：两级队列（Mercator）**（更详细的说明和原图见文末[原笔记](#14-原笔记网络爬虫)）
 ```mermaid
 flowchart LR
   U[新 URL] --> P[Prioritizer<br/>打分]
@@ -512,3 +512,142 @@ URL 状态 KV:   600 亿 × 150 B × 3 副本 ≈ 27 TB，12 台 i4i.4xlarge ≈
 
 **本仓库**
 - [容量估算](../容量估算.md)、[背压](../背压.md)、[一致性哈希](../一致性哈希.md)、[分布式 KV](./Design%20a%20Distributed%20KV%20Store.md)、[Web Crawler Detector](./Web%20Crawler%20Detector.md)
+
+---
+
+## 14. 原笔记：网络爬虫
+原来 README 里的笔记，文字和图片保持原样。
+
+<details>
+<summary>展开原笔记</summary>
+
+参考来源：
+* https://courses.cs.washington.edu/courses/cse454/15wi/papers/mercator.pdf
+* https://www.youtube.com/watch?v=_NyVaxEIYGo
+
+**Scenario 场景 + Service 服务**  
+* 功能性要求
+  * 只爬取/Crawl HTML 内容 - 延伸再包含图片、视频等多媒体内容
+  * 只支持 HTTP 协议 - 延伸再包含 FTP 等其他协议
+* 非功能性要求
+  * Scalability - 爬取整个 web，将要获取 millions 文件
+  * Extensibility - 最好模块化，容易拓展支持其他新的功能比如支持新的文件类型
+
+**带宽与存储**  
+* Assumption
+  * 30 billion 网页 (URL) - 30 天内爬完
+  * 每个网页有 100 KB 大小（纯 HTML），另外还需要 0.5 KB 存元数据
+* 存储估计
+  * 30B * (100KB + 0.5KB) = 3.02PB
+* 带宽估计
+  * Crawl 速度 - 30B / (30 days * 86400 s/day) = 11574 pages/second
+  * 下载带宽 - 11574 pages/second * (100KB + 0.5KB) / page = 1.16GB/s (i.e. 9.3Gbps，因为 1GB = 8Gb)
+
+**High Level Design**  
+整个网络就像一张图，爬取的过程就如有向图的遍历过程，其中网页作为节点，超链接（URL）作为边。抓取过程可以被视为从一个网页到其他网页的有向图的遍历。两种常见的图形遍历算法是 DFS 和 BFS。然而，DFS 通常不是一个好的选择，因为 DFS 的深度可能很深。  
+BFS 通常被网络爬虫使用，并通过先进先出 (FIFO) 队列实现。在 FIFO 队列中，URL 按照它们入队的顺序出队。但是，这种实现有 2 个问题：
+* 标准的 BFS 没有考虑到一个 URL 的优先级。网络很大，不是每个页面都有相同的质量和重要性。因此，需要根据页面排名、网络流量、更新频率等来确定 URL 的优先级。
+* 来自同一网页的大多数链接都链接回同一主机。比如 wikipedia.com 中的所有链接都是内部链接，使得大部分甚至所有爬虫都忙于处理来自同一主机（wikipedia.com）的 URL。当爬虫试图并行下载网页时，维基百科服务器将被请求淹没。这被认为是不礼貌的。![](../wikipedia-web-tree.avif)
+  
+**因此整个设计也有点像算法题实现图遍历 - 并且是带优先队列以及去重的有向图遍历**。而首先需要给定一些起始爬取的点（seed URLs），又因为互联网有海量网站，因此爬取需要有优先级以提高效率 / ROI  
+然后执行以下步骤：  
+1. Pick 一个 URL，爬取对应的网页
+2. 处理下载下来的网页，比如存到数据库并添加索引
+3. 从下载下来的网页里解析抽取未访问过的 URL（类似 BFS），加到待爬取的队列里（URL Frontier）
+4. 重新回到第 1 个步骤循环
+
+![](../Web%20Crawler%20High%20Level%20Design.png)  
+
+**文件去重（Content Seen）**  
+* 上面步骤的文件去重不是 URL 去重，相同的内容可能出现在不同的 URL 里面（比如一样的新闻被不同的网页转载）。
+* 具体方法为使用文件指纹（哈希）- 为每个处理的文件的内容计算出一个 64-bit checksum（MD5 或 SHA），然后存入数据库，当下一次检查到爬取的新网页的文件指纹在数据库里已有，就不需要再重复地存该文件内容了。
+  * 其他的哈希算法还有 Google 的 SimHash，该算法可以兼容内容有微小的不同（更模糊地对比）
+* 存储空间 - 30B * 64bit = 240 GB（可以存到内存里面，也可以通过硬盘+缓存实现）
+
+**URL 过滤**  
+* URL Filters
+  * 黑名单
+  * 机器人屏蔽 - 因为有的网站不希望被爬虫消耗资源。
+    * 网站会在 robots.txt 文件里声明、定规则，哪些 URL 可爬取、哪些 URL 不可爬取。
+    * 本地可以缓存一份 robots.txt 文件，这样可以减少重复地下载该文件
+  * URL 地址去重
+    * URL 标准化（比如大写变小写、相对路径变成绝对路径等等）
+    * 可以使用 URL 指纹来去重 ![](../How-to-Dedupe-Massive-URLs.png)
+
+**DNS Resolver**  
+* DNS 解析
+  * 把 URL 地址转换成服务器的 IP 地址以访问
+* 如果有大量的 URL 需要去爬取，则 DNS 解析部分可能带来性能瓶颈，解决方案是在本地建立一个 DNS 服务器缓存以前的查询结果，这样就不用每次都去外部 DNS 解析器处查询，减少其压力。
+
+**Detailed Component Design**  
+* Crawling Policies（爬取策略）
+  * 4 个基本策略（其中选择策略和礼貌性策略比较重要）
+    * 选择策略（selection policy）（互联网资源海量，因此要决定哪些内容先爬取哪些后爬取）
+    * 重复访问策略（re-visit policy）（以前爬取过的也要重新访问检查是否有更新）
+    * 礼貌性策略/规则（politeness policy）（在爬取过程中不要让被爬取网站过载而宕机）- 爬虫比真人访问快，即使是单机也可以有多线程爬虫并发地对一个网站做请求，如此可能会造成目标网站过载、或触发网站 Rate Limiter 从而 IP 被列入网站的黑名单导致以后无法爬取。所以一般是尽量避免对同一个网站并发地发请求。同时两个请求之间也需要有一定的时间间隔，比如 1 秒或几秒。
+    * 分布式爬取策略（parallelization policy）（分布式爬取该怎么合作爬取，并怎么设计才能保证上面那些规则）
+
+**URL Frontier Design（重点）**  
+* 选择策略
+  * 通过决定 URL 的下载优先级实现
+* 礼貌性策略
+  * 同一时间内对同一个网站只保持一个链接请求
+  * 对同一个网站的两次请求之间要有一定的时间间隔
+
+URL Frontier 主要是存储一堆待访问的 URL。它有 2 个接口：  
+1. 插入新的 URL 到队列里
+2. 给下游爬取网页的爬虫 workers 提供目标 URL 以访问、下载
+
+![](../Web%20Crawler%20URL%20Frontier.png)  
+
+* input urls 就是种子 URL（`A Seed URL in web crawling is a url from which a web crawler will begin to traverse a site.` - 启动用的，比如 www.facebook.com、www.amazon.com 之类，并且可通过 BFS 来放入子 URL）和爬取过程中解析派生出来的新 URL。种子 URL 的部分来源和选择方法：
+  * 手动选择种子URL：这是最常见的方法，爬虫系统的操作员手动选择一些重要的、具有代表性的网页作为种子URL。通常选择与爬虫目标相关的网页，确保这些网页包含了系统要收集的数据。
+  * 搜索引擎结果页：可以从搜索引擎结果页中提取一些相关的链接作为种子URL。这些链接通常与特定主题或关键字相关，可以帮助爬虫系统开始收集相关内容。
+  * 网站地图（Site Map）：一些网站提供了网站地图，其中包含了站点的所有页面链接。爬虫可以从网站地图中选择一些链接作为种子URL，以确保覆盖整个站点。
+* Front Queue 与 Prioritizer 实现选择策略，为 URL 优先级进行了排序（Prioritizer 根据 PageRank 算法计算或 URL 重要性或上次被访问距今间隔时间等等来评定，然后根据评定的优先级插到对应的队列里面）。假设数字越低优先级越高，优先级为 1 的 URL 就放进 Front Queue 1 队列，以此类推（优先级高的队列有更高的概率被选中）。
+* Back Queue
+  * Back Queues、Politeness Router 以及 Mapping Table `<url, back_queue_id>` 把同一个网站/子网页/URL 都插入到同一个 Back Queue 中，比如 Amazon 的 URLs 只放进 B1、Facebook 的 URLs 只放进 B2 等等。
+  * 接着实现礼貌性策略，控制对一个网站访问的频率（politeness selector 协同一个时间戳排序的 heap 以控制每个 Back Queue 何时可以再次读取 - heap 里存储的是每个 Back Queue（即同一个网站）下一次可以被访问/读取/poll 的最早时间）。
+* 分为 Front、Back 两个队列的原因是，要避免多个机器、Worker 同时爬取同一个根域名的网站（礼貌性策略），而 Front 队列只提供了优先级区分的功能，没有限制一个网站只被一个机器、Worker 爬取处理的逻辑，所以需要额外的 Back 队列来负责限制逻辑这部分。
+
+![](../Web%20Crawler%20Mapping%20Table.png)  
+
+**更多队列细节**  
+> 每个 Back Queue 需要遵循下面的几条不变定律：
+> * 当它处于信息采集过程中，必须保证其队列是非空的。
+> * [它只包含来自于同一台主机（host / domain）上的 URL](https://nlp.stanford.edu/IR-book/html/htmledition/the-url-frontier-1.html)。一个辅助表 T 被用来维护主机到 back 队列之间的映射关系。每当 back 队列为空，要被 front 队列重新填充的时，T 表必须要进行相应的更新。
+
+> 但是全世界有数亿个域名，给每个域名都开一个永久的 Back Queue，内存会瞬间爆掉（Back Queue 通常是基于 Redis List 且开启 AOF 防止掉电易失，堆也正好可以使用 Redis ZSet），因此需要一些优化：在实际的大规模爬虫系统（如 Google 的 Mercator 架构）中，解决这个问题的核心方案是：动态复用（Dynamic Reuse）。
+> * 固定数量的活跃槽位（Active Slots）- 系统并不会为每个域名开一个队列，而是只维持一个固定大小的 Back Queue 集合（比如 N 个）。只有正在被爬取的域名才会占用一个 Back Queue。当一个 Back Queue (b1) 里的比如 Wikipedia 链接爬完了，或者该域名被判定为爬取已达上限时，这个 b1 就会被释放。释放后的 b1 会立即被分配给 Front Queue 中排队的下一个新域名（比如 StackOverflow）。为什么 Back Queue 的数量不需要太多？因为虽然域名多，但并发爬取的线程数（Workers）是有限的。通常情况下，Back Queue 的数量 $\approx$ 工作线程数 $\times$ 一个常数（通常是 3，下面也有提及）。多出来的队列是为了让 Min-Heap 有足够的缓冲，保证线程在等待某个域名冷却时，总能从堆顶找到另一个已经冷却完毕的域名，从而不让 CPU 闲着。
+> * 域名表的待命状态 - 虽然内存中活跃的 Back Queue 数量是固定的，但海量的待处理 URL 存放在分布式数据库（如 HBase、BigTable，因为消息队列无法承载百亿级数据且不支持复杂的优先级排序）。Front Queue 在数据库中利用 RowKey（（如 `ReverseHost:Priority:DiscoveryTime`））排序或索引机制，实现逻辑上按域名聚集且按优先级排列。调度器（Scheduler / Politeness Router）负责监测 $N$ 个内存 Back Queue 的状态。一旦某个域名的队列空了，调度器就根据优先级策略从数据库中捞出下一个待处理域名的一批 URL，填充到内存 Back Queue（通常是 Redis）中，从而实现海量数据与高效调度的平衡。当 Back Queue 中的 URL 被抓取完成后，其抓取结果（成功 / 失败 / 重试）会异步写回分布式数据库，从而更新该 URL 在 Front Queue 中的状态，完成闭环。
+> 
+> 堆里存放着的条目对应每一个 back 队列，该条目记录着该队列所对应的主机可以再次被连接的最早时间 te。请求获取 URL 的爬虫线程会抽取出堆顶元素，然后一直等到相应 te 时间。接下来，它会获取到该堆顶元素所对应的 back 队列 j 的队首 URL u，进而开始进行 URL u 的抓取。抓取过程完成后，调用线程会检查队列 j 是否为空。如果为空，它会挑选一个 front 队列，然后抽取出其队首 URL v。Front 队列的选择方法对于更高优先级的队列来说可能并不公平（通常是一个随机的过程），但这样做是确保高优先级的 URL 可以更快的流入到 back 队列中来。接下来，会检查 v，判断 v 所对应的主机是否已经存在并且已经存有一些 URL。如果是这样的话，v 会被添加到该队列里，然后重新返回到 front 队列，寻找另一个可以插入到空队列 j 的 URL。这个过程会一直持续，直到队列 j 再次变为非空。同时，该线程会向堆中插入一条包含最早开始时间 te 的新条目，这个时间是根据队列 j 中最新被提取的 URL 的相关属性所决定的（比如上次何时进行的连接或是上次爬取花费的时间），之后会继续执行这个过程。  
+> Front 队列的数量以及分配权值和挑选队列的策略共同组成了希望植入系统的优先级属性。Back 队列的数量决定着可以维持多少线程处于运行状态同时又遵守着礼貌性特征。Mercator 的设计者提出一个比较粗糙的建议：可以使用数量三倍于爬虫线程的 back 队列。  
+> 在大规模下的信息采集过程中，随着 URL 队列的增长，可能会造成节点的可用内存不足（经过实验，的确是这样，这个问题也是很棘手的问题）。一个解决方法是让大多数 URL 队列存储在磁盘上，只将每个队列中的一部分保存在内存中，当内存中数据不足时，可以从磁盘中读取更多的数据。
+  
+以上参考：[Ref 1](https://nlp.stanford.edu/IR-book/html/htmledition/the-url-frontier-1.html)、[Ref 2](https://www.cnblogs.com/coser/archive/2012/04/15/2450342.html)、Gemini  
+
+**Fault Tolerance（容错性）& Scalability（扩展性）**  
+* 扩展性
+  * Database sharding
+  * Consistent hashing
+* 容错性
+  * Server replacement
+  * 另外就是一些任务，比如过滤、下载、解析等任务较多，任一任务失败时（比如 worker 宕机）尽量不需要重新执行之前的任务，如此一个常见方案是使用消息队列以及重试机制
+
+相关参考方案：[Web Crawler Detector](./Web%20Crawler%20Detector.md)  
+
+### 设计 Recursive Image Fetching
+TBC...  
+
+</details>
+
+**补充**（新加的更正，原文未改）：
+- **指纹长度**：MD5 是 128 位，SHA-256 是 256 位，要得到 64-bit checksum 需要截取其中 64 位。
+- **SimHash**：由 Moses Charikar 提出，Google 把它用在了网页去重上，见 [6.7](#67-抓取一个页面的现实问题)。
+- **URL 标准化**：只有协议和主机名可以转小写，路径区分大小写，见 [6.2](#62-url-去重每秒-70-万次)。
+- **Mapping Table**：键应是主机（与原图一致），不是具体的 URL，所以是 `<host, back_queue_id>`。
+- **Mercator** 出自 Compaq 的研究中心，不是 Google 的系统。
+- **Back Queue 数量 ≈ 线程数 × 3**：适用于一个线程阻塞等待一次下载。异步 IO 下按需要同时轮转的主机数计算，见 [6.1](#61-url-frontier同时满足优先级和礼貌性最重要)。
+- **单页大小**：原文按 100 KB 估算。第 2 节参考 Common Crawl 2026 年的数据，改用解压后约 200 KB、压缩后约 50 KB，所以两处的存储和带宽数字不同。
+- **Recursive Image Fetching**：原文待补，思路见 [6.8](#68-常见变体)。
