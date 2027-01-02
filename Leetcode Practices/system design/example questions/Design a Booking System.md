@@ -248,7 +248,22 @@ COMMIT;
 | 用到时再生成 | 平时只存 `room_types.total_rooms`，某一晚第一次被订时才建行 | 省空间；读取时要把"没有行"当成默认数量，每个读取方都要记得 |
 
 - **选择**：提前生成。18 亿行含主键索引约 180 GB（本地 PostgreSQL 16 实测约 100 B/行），存储很便宜。而且酒店本来就要按天设置可售数量和价格，这些行大多不是空的。
-- **开放多久由业务决定**，常见是一年左右。"没有行"就是"还没开放预订"，占房时行数不够会自动失败。补行任务要提前几天运行，并监控最远的开放日期。
+- **开放多久由业务决定**，一年是合理的起点：Booking.com 的[接口](https://developers.booking.com/connectivity/docs/b_xml-availability)建议酒店至少提供未来 12 个月的可售数量，最多支持 5 年；[ByteByteGo 的酒店题解](https://bytebytego.com/courses/system-design-interview/hotel-reservation-system)预填 2 年，用每日任务滚动补充。
+- **怎么填**：
+  - **新酒店或新房型上线**：一次填满整个窗口。
+  - **每日任务**：把窗口补满，而不是"只加最后一天"。这样某天任务没跑，下次会自动补上；重复执行也没有影响，已有的行（酒店可能改过数量）不会被覆盖。
+  - **酒店修改**：酒店通常按日期范围提交（如"7 月每晚 5 间"），系统展开成每晚一行再更新。
+  - **过去的日期**：表按月分区，归档后直接删除整个分区，比逐行删除快得多。
+```sql
+-- 每日任务，按 hotel_id 分批，每批一个短事务
+INSERT INTO room_type_inventory (hotel_id, room_type_id, stay_date, sellable)
+SELECT t.hotel_id, t.room_type_id, d::date, t.total_rooms
+FROM room_types t
+CROSS JOIN generate_series(current_date, current_date + 364, interval '1 day') AS d
+WHERE t.hotel_id BETWEEN :from AND :to
+ON CONFLICT DO NOTHING;
+```
+  - "没有行"就是"还没开放预订"，占房时行数不够会自动失败。所以任务停了不会超卖，只会让最远的日期订不了；监控每家酒店最远的开放日期即可。`current_date` 按酒店当地时区计算，或多填一天。
 - **何时改选**：酒店很多、入住率低、很少按天调整时，用第二种。建行用 `INSERT ... SELECT ... ON CONFLICT DO NOTHING`，再走上面相同的加锁和更新；两人同时建行时，主键保证只有一行。
 
 **房号什么时候分配**：**入住时才分配**。
