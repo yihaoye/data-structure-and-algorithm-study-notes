@@ -495,6 +495,8 @@ API 网关是位于客户端与后端服务集之间的大门 - API 管理工具
 
 ## 锁
 ![](./deadlock.gif)  
+### [并发控制选型：条件更新、锁、消息队列怎么选](./并发控制选型.md)
+
 ### [分布式锁](./分布式锁.md)
 
 ## [网络相关](https://github.com/yihaoye/stem-notes/blob/master/e-computer-network/README.md)
