@@ -118,7 +118,7 @@
   * 解决方法类似使用 HTTP 轮询。
 * [用于前端的后端模式](https://docs.microsoft.com/zh-cn/azure/architecture/patterns/backends-for-frontends) - 创建单独的后端服务，供特定的前端应用程序或接口使用。
 * [隔层模式](https://docs.microsoft.com/zh-cn/azure/architecture/patterns/bulkhead) - Bulkhead Pattern（舱壁隔离模式）是一种分布式系统的弹性设计模式，核心思想是将系统资源划分为相互隔离的区域，避免某个组件或任务发生故障时，耗尽共享资源，进而影响其他组件。具体比如将应用程序的元素隔离到池中，这样，如果一个元素发生故障，其他元素可继续工作。
-  * 假设一个服务需要调用多个下游服务：用户服务、订单服务、支付服务等等，如果三个服务共用同一个线程池/协程池，就可能出现其中一个服务占用了绝大多数池资源（线程/协程、Worker），而其他服务很少或没有资源可用。使用 Bulkhead 隔离模式来指定每个服务独立的线程池/协程池并设置适合的大小，就可以避免这种情况发生。Bulkhead 并不局限于线程池/协程池，常见适用还包括信号量、数据库连接池、消息消费者池、限流配额、应用进程容器节点等。
+  * 假设一个服务需要调用多个下游服务：用户服务、订单服务、支付服务等等，如果三个服务共用同一个线程池/协程池，就可能出现其中一个服务占用了绝大多数池资源（线程/协程、Worker），而其他服务很少或没有资源可用。使用 Bulkhead 隔离模式来指定每个服务独立的线程池/协程池并设置适合的大小，就可以避免这种情况发生。Bulkhead 并不局限于线程池/协程池，常见适用还包括信号量、数据库连接池、消息消费者池、限流配额、应用进程容器节点等。隔离到哪一层、什么时候值得，见 [隔离与热点](./隔离与热点.md)。
 * [缓存端模式](https://docs.microsoft.com/zh-cn/azure/architecture/patterns/cache-aside) - 将数据按需从数据存储加载到缓存（如 Redis）中。
   * [Fan-out 模式](https://en.wikipedia.org/wiki/Fan-out_(software)) - 是其衍生模式，具体可看下面的设计 Twitter。
 * [协调/编舞模式](./编排与协同.md) - 让每项服务都参与决定业务运营的处理时间和处理方式，而不是依赖于一个中心型业务流程协调程序。[Ref](https://docs.microsoft.com/zh-cn/azure/architecture/patterns/choreography) ![](./Orchestration-vs-Choreography.png)
@@ -395,6 +395,7 @@ API 网关是位于客户端与后端服务集之间的大门 - API 管理工具
 
 完整设计见[设计权限系统](#设计权限系统)、[设计会话服务](#设计会话session服务)、[设计 Single Sign On](#设计-single-sign-on)、[设计 Google Authenticator](#设计-google-authenticator2fa-登录)。
 ### [服务降级、服务熔断、断路器](./服务降级与服务熔断.md)
+### [隔离与热点：一部分出问题或特别热时怎么办](./隔离与热点.md)
 ### 监控统计日志
 **SLI、SLO、SLA**：SLI 是测出来的指标（如成功请求的比例），SLO 是内部目标（如 30 天内 99.9%），SLA 是对客户的承诺，违约要赔偿，所以通常比 SLO 宽松。
 * SLI 从用户角度选，如下单成功率、P99 延迟（为什么不用平均值，见[尾延迟](#尾延迟)），而不是 CPU 使用率。技术指标全绿时，业务成功率也可能在跌。
