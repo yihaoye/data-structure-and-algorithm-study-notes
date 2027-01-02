@@ -152,7 +152,7 @@ This personal Blog contains explanation and **Java library/template implementati
       - BM25 算法 | Okapi Best Matching 25 Algorithm ([Wiki](https://en.wikipedia.org/wiki/Okapi_BM25)，是 TF-IDF 的改进版本，考虑了文档长度和词频的饱和效应，能够更准确地评估文档与查询之间的相关性，因此在信息检索领域被广泛使用)
         - BM25+ 算法 (BM25 只考虑了 term 和 doc 的维度，对 query 里 term 的频率没有考虑，BM25+ 基于这一点改进 BM25 算法，[Ref](https://www.cnblogs.com/xiaoqi/p/18003267/bm25))
     - Frugal Streaming 算法
-    - [Geohash 算法, S2 Geometry 算法](../Leetcode%20Practices/system%20design/README.md#设计-Uber)
+    - [空间索引：Geohash、S2（希尔伯特曲线）、H3、PostGIS](../Leetcode%20Practices/system%20design/空间索引.md)
     - [限流算法 | Rate Limiter Algorithm](../Leetcode%20Practices/system%20design/README.md#设计-API-Rate-Limiter)
       - 固定窗口, 滑动窗口 | Fixed Window, Sliding Window ([Code](../Leetcode%20Practices/object%20oriented%20design/other%20practices/rate%20limiter%202/Solution.java)，固定窗口又称计数器法，即简单的 IncrBy 和 Expire TTL，虽然简单但有致命的临界问题)
       - 漏桶算法, 令牌桶算法 | Leaky Bucket, Token Bucket ([Code](../Leetcode%20Practices/object%20oriented%20design/other%20practices/rate%20limiter%203/Solution.java))
