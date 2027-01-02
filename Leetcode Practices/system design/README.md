@@ -2395,7 +2395,7 @@ https://bytebytego.com/guides/design-stock-exchange/
 
 
 ## 设计 Web Crawler
-🔗 [完整题解（Staff 版）](./example%20questions/Design%20a%20Web%20Crawler%20System.md) ✅ 难点是稀缺的不是机器，而是每个网站允许的访问次数：怎样兼顾优先级和礼貌性、每秒几十万次 URL 去重，以及怎样限制爬虫陷阱。
+🔗 [原笔记 + Staff 补充](./example%20questions/Design%20a%20Web%20Crawler%20System.md) ✅ 难点是稀缺的不是机器，而是每个网站允许的访问次数：怎样兼顾优先级和礼貌性、每秒几十万次 URL 去重，以及怎样限制爬虫陷阱。
 
 ## 设计 Top K 系统
 <details>
